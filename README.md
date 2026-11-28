@@ -227,6 +227,25 @@ Evidence is one volunteer RX 7900 XT run at 2560x1440 with XeSS and XeFG x2
 in game only on one RTX 4080 SUPER. Intel Arc GPUs and physical frame cadence
 are untested.
 
+## ANR frame generation (experimental, bring your own runtime)
+
+Both Standard and Universal include a native async D3D12 host for user-supplied
+ANR frame-generation runtimes (x2 through x6, UI layer + HUD-less composition,
+scene-cut guard, and optional NVIDIA driver flip metering). TRP does not bundle
+any ANR binaries.
+
+To enable it, place your ANR `nvngx_dlssg.dll` in either:
+- `Data/SKSE/Plugins/TheosRenderPipeline/ANR/nvngx_dlssg.dll`, or
+- `Data/SKSE/Plugins/TheosRenderPipeline/ANR/Apex Neural Rendering FG/dlssg/nvngx_dlssg.dll`
+(or set `RuntimePath` under `[ANR]` in `TheosRenderPipeline.User.ini`).
+
+Known builds B19 (SDR only) and B20 (SDR + HDR10) are identified automatically;
+newer builds exporting the standard NGX D3D12 entry points are admitted
+automatically with HDR10 enabled. Select **Frame generation > Provider > ANR
+(experimental)** and click **Apply** (or **Save as default** to start directly
+on ANR). Settings under `[ANR]` are `RuntimePath`, `Multiplier`, and
+`FlipMetering`.
+
 ## Install
 
 Use SKSE64 and Address Library matching your Skyrim executable. Install packages

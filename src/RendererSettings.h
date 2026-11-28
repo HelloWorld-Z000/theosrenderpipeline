@@ -153,7 +153,7 @@ inline const char* ValidateRendererSettings(const RendererSettingsDraft& draft,
         return "Dynamic target output FPS must be 0 or between 61 and 1000.";
     }
     if (!TheosRenderPipeline::ValidProvider(static_cast<int>(draft.sourceDLSSG.provider))) {
-        return "Choose NVIDIA DLSS-G or Intel XeFG.";
+        return "Choose NVIDIA DLSS-G, Intel XeFG or ANR.";
     }
     if (!SourceDLSSG::ValidVSync(static_cast<int>(draft.sourceDLSSG.vsync))) {
         return "Choose Auto, Off or On for VSync.";

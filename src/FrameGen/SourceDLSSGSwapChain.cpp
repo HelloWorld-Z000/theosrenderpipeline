@@ -111,7 +111,9 @@ template<class InnerPresent> HRESULT SwapChain::PresentThrough(InnerPresent&& a_
 	if (FAILED(prepared)) { return prepared; }
 	const auto submitted = Clock::now();
 	const auto presented = a_present();
-	ObservePresentationFeedback(presented);
+	// The presenting thread owns the chain; it records its own feedback.
+	if (!backend_.ANRAsync())
+		ObservePresentationFeedback(presented);
 	const auto returned = Clock::now();
 	const auto result = FinishPresent(presented);
 	backend_.ObservePresentTiming(ms(start, submitted), ms(submitted, returned), ms(returned, Clock::now()),
@@ -122,9 +124,18 @@ template<class InnerPresent> HRESULT SwapChain::PresentThrough(InnerPresent&& a_
 
 HRESULT STDMETHODCALLTYPE SwapChain::Present(UINT a_syncInterval, UINT a_flags)
 {
-	if (a_flags & DXGI_PRESENT_TEST) { return inner_ ? inner_->Present(a_syncInterval, a_flags) : backend_.PresenterRecoveryPending() ? S_OK : E_UNEXPECTED; }
+	if (a_flags & DXGI_PRESENT_TEST) {
+		if (backend_.ANRAsync()) { return backend_.TestANRAsyncPresent(); }
+		return inner_ ? inner_->Present(a_syncInterval, a_flags) : backend_.PresenterRecoveryPending() ? S_OK : E_UNEXPECTED;
+	}
 	return PresentThrough([&] {
 		const auto options = SelectVSync(a_syncInterval, a_flags);
+		if (backend_.ANRAsync()) {
+			const auto handed = backend_.PresentANRAsync(options.sync, options.flags);
+			backend_.ObserveVSync(options, handed);
+			if (SUCCEEDED(handed)) { ++asyncIndex_; }
+			return handed;
+		}
 		const auto result = inner_->Present(options.sync, options.flags);
 		backend_.ObserveVSync(options, result);
 		return result;
@@ -137,7 +148,10 @@ VSyncSubmission SwapChain::SelectVSync(UINT sync, UINT flags)
 	bool windowed = false;
 	if (WantsImmediate(configuration) && configuration.allowTearing) {
 		BOOL fullscreen = TRUE;
-		windowed = SUCCEEDED(inner_->GetFullscreenState(&fullscreen, nullptr)) && !fullscreen;
+		const HRESULT queried = backend_.ANRAsync() ?
+			backend_.GetANRFullscreenState(&fullscreen, nullptr) :
+			inner_->GetFullscreenState(&fullscreen, nullptr);
+		windowed = SUCCEEDED(queried) && !fullscreen;
 	}
 	return ResolveVSync(configuration, sync, flags, windowed);
 }
@@ -157,6 +171,7 @@ HRESULT STDMETHODCALLTYPE SwapChain::SetFullscreenState(BOOL a_fullscreen, IDXGI
 
 HRESULT STDMETHODCALLTYPE SwapChain::GetFullscreenState(BOOL* a_fullscreen, IDXGIOutput** a_target)
 {
+	if (backend_.ANRAsync()) { return backend_.GetANRFullscreenState(a_fullscreen, a_target); }
 	return inner_ ? inner_->GetFullscreenState(a_fullscreen, a_target) : E_UNEXPECTED;
 }
 
@@ -165,7 +180,10 @@ HRESULT STDMETHODCALLTYPE SwapChain::GetDesc(DXGI_SWAP_CHAIN_DESC* a_desc)
 	if (!a_desc) { return E_POINTER; }
 	const auto result = inner_ ? inner_->GetDesc(a_desc) : backend_.PresenterRecoveryPending() ?
 		(*a_desc = backend_.presenterDesc_, S_OK) : E_UNEXPECTED;
-	if (SUCCEEDED(result)) { a_desc->BufferDesc.Format = gameFormat_; }
+	if (SUCCEEDED(result)) {
+		a_desc->BufferDesc.Format = gameFormat_;
+		a_desc->BufferCount = static_cast<UINT>(buffers_.size());
+	}
 	return result;
 }
 
@@ -180,13 +198,15 @@ HRESULT STDMETHODCALLTYPE SwapChain::ResizeBuffers(
 	if (!backend_.Quiesce()) { return E_FAIL; }
 	buffers_ = {}; nativeBuffers_ = {};
 	const auto gameFormat = a_format == DXGI_FORMAT_UNKNOWN ? gameFormat_ : a_format;
-	const auto result = inner_->ResizeBuffers(2, a_width, a_height, backend_.NativeFormat(gameFormat),
+	const auto result = inner_->ResizeBuffers(backend_.NativeBufferCount(), a_width, a_height,
+		backend_.NativeFormat(gameFormat),
 		(a_flags & ~0x6000u) | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
 	// Old wrapper buffers are already gone. A failed native resize or partial
 	// rebuild cannot leave the backend advertised as ready for rendering.
 	if (!backend_.Check(result, "native ResizeBuffers")) { return result; }
 	backend_.ApplyNativeColorSpace();
 	gameFormat_ = gameFormat;
+	asyncIndex_ = 0;
 	const auto rebuilt = RebuildBuffers();
 	if (!backend_.Check(rebuilt, "rebuild after ResizeBuffers")) { return rebuilt; }
 	return backend_.ResumeAfterResize() ? S_OK : E_FAIL;
@@ -217,7 +237,10 @@ HRESULT STDMETHODCALLTYPE SwapChain::GetLastPresentCount(UINT* a_count)
 HRESULT STDMETHODCALLTYPE SwapChain::GetDesc1(DXGI_SWAP_CHAIN_DESC1* a_desc)
 {
 	const auto result = inner1_ ? inner1_->GetDesc1(a_desc) : E_NOINTERFACE;
-	if (SUCCEEDED(result)) { a_desc->Format = gameFormat_; }
+	if (SUCCEEDED(result)) {
+		a_desc->Format = gameFormat_;
+		a_desc->BufferCount = static_cast<UINT>(buffers_.size());
+	}
 	return result;
 }
 
@@ -241,10 +264,19 @@ HRESULT STDMETHODCALLTYPE SwapChain::Present1(
 	UINT a_flags,
 	const DXGI_PRESENT_PARAMETERS* a_parameters)
 {
-	if (a_flags & DXGI_PRESENT_TEST) { return inner1_ ? inner1_->Present1(a_syncInterval, a_flags, a_parameters) : backend_.PresenterRecoveryPending() ? S_OK : E_NOINTERFACE; }
+	if (a_flags & DXGI_PRESENT_TEST) {
+		if (backend_.ANRAsync()) { return backend_.TestANRAsyncPresent(); }
+		return inner1_ ? inner1_->Present1(a_syncInterval, a_flags, a_parameters) : backend_.PresenterRecoveryPending() ? S_OK : E_NOINTERFACE;
+	}
 	return PresentThrough([&] {
 		if (!inner1_) { return E_NOINTERFACE; }
 		const auto options = SelectVSync(a_syncInterval, a_flags);
+		if (backend_.ANRAsync()) {
+			const auto handed = backend_.PresentANRAsync(options.sync, options.flags);
+			backend_.ObserveVSync(options, handed);
+			if (SUCCEEDED(handed)) { ++asyncIndex_; }
+			return handed;
+		}
 		const auto result = inner1_->Present1(options.sync, options.flags, a_parameters);
 		backend_.ObserveVSync(options, result);
 		return result;
@@ -318,6 +350,7 @@ HRESULT STDMETHODCALLTYPE SwapChain::GetMatrixTransform(DXGI_MATRIX_3X2_F* a_mat
 
 UINT STDMETHODCALLTYPE SwapChain::GetCurrentBackBufferIndex()
 {
+	if (backend_.ANRAsync()) { return asyncIndex_ % static_cast<UINT>(buffers_.size()); }
 	return inner3_ ? inner3_->GetCurrentBackBufferIndex() : 0;
 }
 
@@ -334,7 +367,9 @@ HRESULT STDMETHODCALLTYPE SwapChain::SetColorSpace1(DXGI_COLOR_SPACE_TYPE a_colo
 	// state. The producer's buffer remains SDR whatever it requests.
 	if (backend_.HDRNative()) { return S_OK; }
 	const auto colorSpace = PresentationColorSpace(gameFormat_, a_colorSpace);
-	const auto result = inner3_ ? inner3_->SetColorSpace1(colorSpace) : E_NOINTERFACE;
+	const HRESULT result = backend_.ANRAsync() ?
+		backend_.SetANRColorSpace1(inner3_.Get(), colorSpace) :
+		(inner3_ ? inner3_->SetColorSpace1(colorSpace) : E_NOINTERFACE);
 	if (SUCCEEDED(result)) { colorSpace_.store(colorSpace, std::memory_order_relaxed); }
 	return result;
 }
@@ -357,11 +392,13 @@ HRESULT STDMETHODCALLTYPE SwapChain::ResizeBuffers1(
 	// ResizeBuffers1 path copies only the two application queue entries before
 	// DLSS-G expands the native count to six, causing DXGI to overread that copy.
 	// Supplying a larger caller array cannot repair its internal two-entry copy.
-	const auto result = inner_->ResizeBuffers(2, a_width, a_height, backend_.NativeFormat(gameFormat),
+	const auto result = inner_->ResizeBuffers(backend_.NativeBufferCount(), a_width, a_height,
+		backend_.NativeFormat(gameFormat),
 		(a_flags & ~0x6000u) | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
 	if (!backend_.Check(result, "native ResizeBuffers1")) { return result; }
 	backend_.ApplyNativeColorSpace();
 	gameFormat_ = gameFormat;
+	asyncIndex_ = 0;
 	const auto rebuilt = RebuildBuffers();
 	if (!backend_.Check(rebuilt, "rebuild after ResizeBuffers1")) { return rebuilt; }
 	return backend_.ResumeAfterResize() ? S_OK : E_FAIL;
@@ -382,7 +419,7 @@ HRESULT SwapChain::RebuildBuffers(bool a_gameFacing)
 	DXGI_SWAP_CHAIN_DESC desc{};
 	auto result = inner_->GetDesc(&desc);
 	if (FAILED(result)) { return result; }
-	if (desc.BufferCount != buffers_.size()) { return DXGI_ERROR_INVALID_CALL; }
+	if (desc.BufferCount != backend_.NativeBufferCount()) { return DXGI_ERROR_INVALID_CALL; }
 	backend_.presenterDesc_ = desc;
 	for (UINT i = 0; i < buffers_.size(); ++i) {
 		result = inner_->GetBuffer(i, IID_PPV_ARGS(nativeBuffers_[i].ReleaseAndGetAddressOf()));
@@ -424,7 +461,8 @@ HRESULT SwapChain::StartHDROutput(HRESULT a_presented)
 	if (!backend_.Quiesce()) { return E_FAIL; }
 	nativeBuffers_ = {};
 	const auto resize = [&] {
-		return inner_->ResizeBuffers(2, desc.BufferDesc.Width, desc.BufferDesc.Height, backend_.NativeFormat(gameFormat_),
+		return inner_->ResizeBuffers(backend_.NativeBufferCount(), desc.BufferDesc.Width, desc.BufferDesc.Height,
+			backend_.NativeFormat(gameFormat_),
 			(desc.Flags & ~0x6000u) | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
 	};
 	backend_.SetHDRNative(true);
@@ -447,7 +485,12 @@ HRESULT SwapChain::BeginPresent()
 	if (index >= buffers_.size() || !buffers_[index].texture12 || !nativeBuffers_[index]) {
 		return DXGI_ERROR_INVALID_CALL;
 	}
-	return backend_.BeforePresent(buffers_[index].texture12.Get(), nativeBuffers_[index].Get(),
+	auto* destination = nativeBuffers_[index].Get();
+	if (backend_.ANRAsync()) {
+		destination = backend_.ANRAsyncTarget(nativeBuffers_[index]->GetDesc());
+		if (!destination) { return backend_.Check(E_FAIL, "ANR presenting slot"), E_FAIL; }
+	}
+	return backend_.BeforePresent(buffers_[index].texture12.Get(), destination,
 		colorSpace_.load(std::memory_order_relaxed));
 }
 
@@ -465,13 +508,14 @@ HRESULT SwapChain::AttachInner(IDXGISwapChain* inner)
 	DXGI_SWAP_CHAIN_DESC desc{};
 	auto result = inner_->GetDesc(&desc);
 	if (FAILED(result)) { return result; }
-	if (desc.BufferCount != buffers_.size()) { return DXGI_ERROR_INVALID_CALL; }
+	if (desc.BufferCount != backend_.NativeBufferCount()) { return DXGI_ERROR_INVALID_CALL; }
 	for (UINT i = 0; i < nativeBuffers_.size(); ++i) {
 		if (!buffers_[i].texture11 || buffers_[i].desc.Width != desc.BufferDesc.Width ||
 			buffers_[i].desc.Height != desc.BufferDesc.Height) { return DXGI_ERROR_INVALID_CALL; }
 		result = inner_->GetBuffer(i, IID_PPV_ARGS(&nativeBuffers_[i]));
 		if (FAILED(result)) { return result; }
 	}
+	asyncIndex_ = 0;
 	return inner3_->SetColorSpace1(colorSpace_.load(std::memory_order_relaxed));
 }
 

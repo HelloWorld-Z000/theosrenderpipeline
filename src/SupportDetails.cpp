@@ -37,6 +37,14 @@ namespace TheosRenderPipeline::Support
                 summary.frameGeneration += std::format(" | path {}", mfg.UsesTuringUnlock() ? "RTX 20 compatibility" :
                     mfg.UsesAmpereUnlock() ? "RTX 30 compatibility" : mfg.UsesAdaUnlock() ? "RTX 40 unlock" : "native");
                 if (!mfg.status.empty()) { summary.frameGeneration += std::format(" ({})", mfg.status); }
+            } else if (view.provider == FrameGenerationProvider::ANR) {
+                if (!view.anrRuntimeSummary.empty()) {
+                    summary.frameGeneration += " | runtime " + view.anrRuntimeSummary;
+                }
+                const bool unavailable = view.anrFlipUnsafe || view.anrFlipRefused || !view.anrFlipAdmitted;
+                summary.frameGeneration += std::format(" | flip metering {} ({} batches)",
+                    unavailable ? "unavailable" : view.anrFlipMetered ? "active" : "idle",
+                    view.anrFlipMeteredCalls);
             }
             if (!view.providerStatus.empty()) { summary.frameGeneration += " | " + view.providerStatus; }
 

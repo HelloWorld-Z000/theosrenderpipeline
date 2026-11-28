@@ -3,10 +3,14 @@
 
 namespace TheosRenderPipeline
 {
-    enum class FrameGenerationProvider : int { NVIDIA = 0, XeFG = 1 };
-    constexpr bool ValidProvider(int value) { return value == 0 || value == 1; }
+    enum class FrameGenerationProvider : int { NVIDIA = 0, XeFG = 1, ANR = 2 };
+    constexpr bool ValidProvider(int value)
+    {
+        return value == 0 || value == 1 || value == 2;
+    }
     constexpr const char* ProviderName(FrameGenerationProvider provider)
     {
+        if (provider == FrameGenerationProvider::ANR) { return "ANR"; }
         return provider == FrameGenerationProvider::XeFG ? "XeFG" : "DLSS-G";
     }
     struct ProviderStartup {
@@ -15,6 +19,7 @@ namespace TheosRenderPipeline
     };
     constexpr FrameGenerationProvider NormalizeProviderRequest(FrameGenerationProvider requested, bool nvidiaAvailable)
     {
+        if (requested == FrameGenerationProvider::ANR) { return FrameGenerationProvider::ANR; }
         if (!nvidiaAvailable) { return FrameGenerationProvider::XeFG; }
         return ValidProvider(static_cast<int>(requested)) ? requested : FrameGenerationProvider::NVIDIA;
     }
@@ -26,6 +31,7 @@ namespace TheosRenderPipeline
     constexpr ProviderStartup SelectProviderStartup(bool xeSS, bool nvidiaAvailable, FrameGenerationProvider requested)
     {
         requested = NormalizeProviderRequest(requested, nvidiaAvailable);
+        if (requested == FrameGenerationProvider::ANR) { return {requested, requested}; }
         // Unsupported NVIDIA devices (including research Pascal) also use XeFG.
         if (!nvidiaAvailable) { return {requested, requested}; }
         // XeSS can start either provider directly on NVIDIA. The existing

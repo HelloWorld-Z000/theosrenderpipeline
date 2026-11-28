@@ -51,9 +51,15 @@ RendererSettingsDraft RendererSettingsController::Capture([[maybe_unused]] bool 
     settingsDraft.directRCASOutput = performanceSettings.directRCASOutput;
     settingsDraft.directDLSSOutput = performanceSettings.directDLSSOutput;
     settingsDraft.sourceDLSSG = frameGen_.settings.sourceDLSSG;
-    if (host_.StartupConfigured() && !SourceDLSSG::Backend::Get().NvidiaFrameGenerationAvailable()) {
-        // Present the session choice without changing the loaded/saved defaults.
-        settingsDraft.sourceDLSSG.provider = NormalizeProviderRequest(settingsDraft.sourceDLSSG.provider, false);
+    if (host_.StartupConfigured()) {
+        auto& backend = SourceDLSSG::Backend::Get();
+        if (backend.UsesANR() || backend.RequestedProvider() == FrameGenerationProvider::ANR) {
+            settingsDraft.sourceDLSSG.provider = backend.RequestedProvider();
+        }
+        if (!backend.NvidiaFrameGenerationAvailable()) {
+            // Present the session choice without changing the loaded/saved defaults.
+            settingsDraft.sourceDLSSG.provider = NormalizeProviderRequest(settingsDraft.sourceDLSSG.provider, false);
+        }
     }
     settingsDraft.appearance = Appearance::Runtime::Get().Configuration();
     // An NR request whose runtime is missing stays as saved: the switch can still
@@ -186,6 +192,9 @@ RendererSettingsResult RendererSettingsController::Apply(const RendererSettingsD
     {
         auto& source = TheosRenderPipeline::SourceDLSSG::Backend::Get();
         source.RequestProvider(frameGen_.settings.sourceDLSSG.provider);
+        if (frameGen_.settings.sourceDLSSG.provider == FrameGenerationProvider::ANR) {
+            source.RequestANR(true);
+        }
         source.ConfigureVSync(frameGen_.settings.sourceDLSSG.vsync);
         source.ConfigureReflex(static_cast<sl::ReflexMode>(frameGen_.settings.sourceDLSSG.reflexMode));
         source.ConfigurePreset(frameGen_.settings.sourceDLSSG.preset);

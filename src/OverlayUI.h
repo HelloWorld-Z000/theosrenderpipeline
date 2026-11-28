@@ -60,6 +60,8 @@ private:
     int CountStagedChanges() const;
     void ApplySettingsDraft(bool a_saveAsDefault);
     void RequestFrameGeneration(bool enabled);
+    void RequestANRMultiplier(unsigned multiplier);
+    void SetANRFlipMetering(bool enabled);
     void SetXeFGFlipMetering(bool enabled);
     void SetNeuralCompare(TheosRenderPipeline::NeuralRendering::CompareSettings compare);
     void PausePresets(bool paused);

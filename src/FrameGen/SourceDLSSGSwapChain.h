@@ -109,6 +109,7 @@ private:
 	std::array<SharedTexture, 2> buffers_;
 	std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> nativeBuffers_;
 	HRESULT BeginPresent();
+	UINT asyncIndex_{}; // game-facing buffer index while the presenting thread owns the chain
 	VSyncSubmission SelectVSync(UINT sync, UINT flags);
 	template<class InnerPresent> HRESULT PresentThrough(InnerPresent&& a_present);
 	HRESULT FinishPresent(HRESULT a_presented);

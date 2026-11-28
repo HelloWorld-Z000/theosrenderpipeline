@@ -30,23 +30,25 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
     {
         const auto& sourceState = view.session;
         const bool intel = view.provider == TheosRenderPipeline::FrameGenerationProvider::XeFG;
+        const bool anr = view.provider == TheosRenderPipeline::FrameGenerationProvider::ANR;
         const bool editIntel = settingsDraft.sourceDLSSG.provider == TheosRenderPipeline::FrameGenerationProvider::XeFG;
+        const bool editANR = settingsDraft.sourceDLSSG.provider == TheosRenderPipeline::FrameGenerationProvider::ANR;
         const auto& unlock = view.mfg;
         // NVIDIA's limits are known only once DLSS-G has run and answered a state
         // query; before that, leave the list open and let the runtime limit it.
-        const bool nvidiaReported = !intel && sourceState.stateQueries > 0;
+        const bool nvidiaReported = !intel && !anr && sourceState.stateQueries > 0;
         // A running XeFG presenter that already tried x3-x6 (experimental MFG or the
         // tensor model) knows its limit. Before that try, x3+ is what requests it,
         // and a pending tensor switch makes a new presenter, so the list stays open.
         const bool intelLimitKnown = editIntel && intel && view.xefg.experimentalMFG &&
             settingsDraft.sourceDLSSG.xefgTensorCores == view.xefgTensorRequested;
         // Standard offers Intel's official x2 only; the x3-x6 unlock is in Universal.
-        const auto usableMaximum = editIntel ? (!view.xefgUnlockAvailable ? 1u : intelLimitKnown ?
+        const auto usableMaximum = editANR ? 5u : editIntel ? (!view.xefgUnlockAvailable ? 1u : intelLimitKnown ?
             (std::max)(1u, view.xefg.maxGeneratedFrames) : TheosRenderPipeline::XeFGMaxGeneratedFrames) :
             !nvidiaReported ? 5u :
             TheosRenderPipeline::SourceDLSSG::MFGContract::Maximum(
             unlock.UsesCompatibilityUnlock(), unlock.Ready(), sourceState.state.numFramesToGenerateMax);
-        const bool supportsDynamic = !editIntel && nvidiaReported && TheosRenderPipeline::SourceDLSSG::MFGContract::Dynamic(
+        const bool supportsDynamic = !editIntel && !editANR && nvidiaReported && TheosRenderPipeline::SourceDLSSG::MFGContract::Dynamic(
                                          unlock.UsesCompatibilityUnlock(), unlock.Ready(),
                                          sourceState.state.bIsDynamicMFGSupported == sl::eTrue) &&
                                      sourceState.state.numFramesToGenerateMax > 1;
@@ -58,17 +60,19 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
         // ---- Status: what is running now.
         const char* intelPath = view.xefg.unlockReady && view.xefg.generatedFrames > 1
             ? TR("Experimental XeFG MFG") : "Intel XeFG x2";  // not translated: product names
-        const char* path = intel                       ? intelPath
+        const char* path = anr                         ? TR("ANR native async")
+                           : intel                     ? intelPath
                            : unlock.UsesTuringUnlock() ? TR("Turing MFG (experimental)")
                            : unlock.UsesAmpereUnlock() ? TR("Ampere MFG (experimental)")
                            : unlock.UsesAdaUnlock()    ? "Ada MFG"  // not translated: product names
                                                        : TR("Native NVIDIA");
-        DrawStatusLabel(frameGenerationRuntimeActive ? (intel ? TR("XeFG active") : TR("DLSS-G active")) : TR("Frame generation inactive"),
+        DrawStatusLabel(frameGenerationRuntimeActive ? (anr ? TR("ANR active") : intel ? TR("XeFG active") : TR("DLSS-G active"))
+                                                     : TR("Frame generation inactive"),
                         frameGenerationRuntimeActive ? UIHealth::kHealthy : UIHealth::kIdle);
         ImGui::SameLine();
         ImGui::TextDisabled("| %s", path);
         DrawOverrideNotice(view.generationAlertText.c_str());
-        const auto availableMaximum = intel ? view.xefg.maxGeneratedFrames : nvidiaReported ? usableMaximum : 0u;
+        const auto availableMaximum = anr ? 5u : intel ? view.xefg.maxGeneratedFrames : nvidiaReported ? usableMaximum : 0u;
         DrawSettingsValue(TR("Multiplier"), (availableMaximum > 1 ? TRF("x{} of x2 to x{}", activeDisplayMultiplier, availableMaximum + 1)
                                          : availableMaximum == 1 ? TRF("x{} (x2 only)", activeDisplayMultiplier)
                                                                  : TRF("x{} | availability waiting", activeDisplayMultiplier)).c_str());
@@ -80,19 +84,40 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
             if (view.vsyncRequiredOff) ImGui::TextDisabled("%s", TR("Auto: NVIDIA frame generation requires VSync off on this system."));
             if (view.vsyncFailed) ImGui::TextColored(kOchre, "%s", TR("Last presentation request failed."));
         }
-        DrawSettingsValue(TR("Latency"), intel ? "XeLL (Intel)"  // not translated: product names
+        DrawSettingsValue(TR("Latency"),
+            anr ? TR("ANR async pacing")
+            : intel ? "XeLL (Intel)"  // not translated: product names
             : std::format("Reflex | {}", TheosRenderPipeline::SourceDLSSG::ReflexModeName(sourceState.reflexSubmitted)).c_str());  // not translated: product names
-        DrawSettingsValue(TR("Output cap"), intel ? (view.xefg.frameLimitUs ?
+        DrawSettingsValue(TR("Output cap"), anr ? (sourceState.frameLimitRequestedUs
+            ? TRF("{:.1f} FPS", 1000000.0 / sourceState.frameLimitRequestedUs).c_str() : TR("Off"))
+            : intel ? (view.xefg.frameLimitUs ?
             TRF("{:.1f} FPS", 1000000.0 / view.xefg.frameLimitUs).c_str() : TR("Off")) :
                           sourceState.frameLimitSubmittedUs
                               ? TRF("{:.1f} FPS", 1000000.0 / sourceState.frameLimitSubmittedUs).c_str()
                               : TR("Off"));
         DrawSettingsValue(TR("UI composition"),
-            intel ? (!view.uiRecomposition ? TR("Interpolated with the scene") : view.xefg.uiTexture ? TR("UI layer + HUD-less") : TR("Extracted from frame"))
+            anr ? TR("UI layer + HUD-less")
+            : intel ? (!view.uiRecomposition ? TR("Interpolated with the scene") : view.xefg.uiTexture ? TR("UI layer + HUD-less") : TR("Extracted from frame"))
             : !sourceState.uiRecompositionRequested ? TR("Interpolated with the scene")
             : !frameGenerationRuntimeActive ? TR("Recompose requested")
             : sourceState.options.enableUserInterfaceRecomposition == sl::eTrue ? TR("Recomposed by DLSS-G")
                                                                                   : TR("Waiting for HUD-less and UI layers"));
+        if (anr)
+        {
+            if (!view.anrRuntimeSummary.empty())
+                DrawSettingsValue(TR("Runtime"), view.anrRuntimeSummary.c_str());
+            const bool unavailable = view.anrFlipUnsafe || view.anrFlipRefused || !view.anrFlipAdmitted;
+            DrawSettingsValue(TR("Driver metering"), TRF("{} | {} accepted batches",
+                unavailable ? TR("unavailable") :
+                view.anrFlipMetered ? TR("active") : TR("idle"), view.anrFlipMeteredCalls).c_str());
+            DrawSettingsHelp(
+                view.anrFlipUnsafe ? TR("ANR driver metering state uncertain; restart required.")
+                : unavailable ? TR("NVIDIA flip metering is unavailable on this GPU or driver; using software pacing.")
+                : !view.anrFlipMetering ? TR("NVIDIA flip metering is turned off for this session; using software pacing.")
+                : view.anrFlipMetered ? TR("NVIDIA flip metering is active.")
+                : (view.anrFlipConfigured && (view.anrFlipFeedback & 1u)) ? TR("Windowed mode without Independent Flip; using software pacing.")
+                : TR("NVIDIA flip metering is waiting for VSync Off/Auto and generated frames."));
+        }
         if (intel)
         {
             const auto& state = view.xefg;
@@ -121,7 +146,7 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
         if (!view.providerStatus.empty()) { ImGui::TextDisabled("%s", view.providerStatus.c_str()); }
         if (showDeveloperControls)
             DrawLabGenerationControls(view);
-        if (!intel && unlock.UsesCompatibilityUnlock() && !unlock.Ready())
+        if (!intel && !anr && unlock.UsesCompatibilityUnlock() && !unlock.Ready())
             ImGui::TextWrapped("%s", unlock.status.c_str());
         if (view.videoMemoryFull)
         {
@@ -160,14 +185,16 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                 ImGui::SameLine();
                 const float mark = ImGui::CalcTextSize("!").x + style.ItemSpacing.x;
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - mark);
-                int provider = std::clamp(static_cast<int>(draft.provider), 0, 1);
-                const char* providers[]{"NVIDIA DLSS-G", TR("Intel XeFG (experimental)")};  // not translated: product names
+                constexpr int providerCount = 3;
+                const char* providers[]{"NVIDIA DLSS-G", TR("Intel XeFG (experimental)"), TR("ANR (experimental)")};  // not translated: product names
+                int provider = std::clamp(static_cast<int>(draft.provider), 0, providerCount - 1);
                 bool changed = false;
                 if (ImGui::BeginCombo("##provider", providers[provider]))
                 {
-                    for (int i = 0; i < 2; ++i)
+                    for (int i = 0; i < providerCount; ++i)
                     {
-                        ImGui::BeginDisabled(i == 0 && !view.nvidiaFrameGeneration);
+                        const bool disabled = (i == 0 && !view.nvidiaFrameGeneration) || (i == 2 && !view.anrAvailable);
+                        ImGui::BeginDisabled(disabled);
                         if (ImGui::Selectable(providers[i], provider == i) && provider != i)
                         {
                             draft.provider = static_cast<TheosRenderPipeline::FrameGenerationProvider>(i);
@@ -176,6 +203,8 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                         ImGui::EndDisabled();
                         if (i == 0 && !view.nvidiaFrameGeneration && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                             ImGui::SetTooltip("%s", !view.nvidiaFeatures ? TR("Requires NVIDIA RTX hardware.") : TR("NVIDIA's runtime reports frame generation unavailable on this system."));
+                        if (i == 2 && !view.anrAvailable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip("%s", TR("Requires an ANR runtime DLL (nvngx_dlssg.dll) in SKSE\\Plugins\\TheosRenderPipeline\\ANR\\."));
                     }
                     ImGui::EndCombo();
                 }
@@ -209,28 +238,43 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                 const char* dynamicLabel = TR("Dynamic");
                 const float dynamicWidth = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(dynamicLabel).x;
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - dynamicWidth - style.ItemSpacing.x);
-                int index = static_cast<int>(std::clamp(requestedCount, 1u, listedMaximum)) - 1;
-                auto s2 = option(1), s3 = option(2), s4 = option(3), s5 = option(4), s6 = option(5);
-                s2.label = "x2"; s3.label = "x3"; s4.label = "x4"; s5.label = "x5"; s6.label = "x6";
-                bool changed = Segmented("multiplier", index, {s2, s3, s4, s5, s6});
-                if (changed)
+                bool changed = false;
+                if (editANR)
                 {
-                    requestedCount = static_cast<unsigned>(index + 1);
-                    if (editIntel) { draft.xefg.experimentalMFG = requestedCount > 1; }
+                    int index = static_cast<int>(std::clamp(view.anrMultiplier, 2u, 6u)) - 2;
+                    if (Segmented("multiplier", index, {
+                        {"x2", true, nullptr}, {"x3", true, nullptr}, {"x4", true, nullptr},
+                        {"x5", true, nullptr}, {"x6", true, nullptr}}))
+                    {
+                        RequestANRMultiplier(static_cast<unsigned>(index + 2));
+                    }
+                    DrawSettingsHelp(TR("Changes take effect after GPU retirement. Use Save as default to keep the multiplier."));
                 }
-                DrawSettingsHelp(!editIntel && !nvidiaReported ? TR("NVIDIA reports its supported multipliers once DLSS-G is running.")
-                                 : editIntel ? TR("x2 is Intel's official mode; x3 to x6 are experimental.")
-                                             : TR("Generated frames per rendered frame, plus one."));
+                else
+                {
+                    int index = static_cast<int>(std::clamp(requestedCount, 1u, listedMaximum)) - 1;
+                    auto s2 = option(1), s3 = option(2), s4 = option(3), s5 = option(4), s6 = option(5);
+                    s2.label = "x2"; s3.label = "x3"; s4.label = "x4"; s5.label = "x5"; s6.label = "x6";
+                    changed = Segmented("multiplier", index, {s2, s3, s4, s5, s6});
+                    if (changed)
+                    {
+                        requestedCount = static_cast<unsigned>(index + 1);
+                        if (editIntel) { draft.xefg.experimentalMFG = requestedCount > 1; }
+                    }
+                    DrawSettingsHelp(!editIntel && !nvidiaReported ? TR("NVIDIA reports its supported multipliers once DLSS-G is running.")
+                                     : editIntel ? TR("x2 is Intel's official mode; x3 to x6 are experimental.")
+                                                 : TR("Generated frames per rendered frame, plus one."));
+                }
                 ImGui::SameLine();
-                ImGui::BeginDisabled(editIntel || !supportsDynamic);
+                ImGui::BeginDisabled(editIntel || editANR || !supportsDynamic);
                 changed |= ImGui::Checkbox(dynamicLabel, &request.dynamic);
                 ImGui::EndDisabled();
-                DrawSettingsHelp(editIntel ? TR("NVIDIA only.") : !nvidiaReported ? TR("Available once DLSS-G is running.")
+                DrawSettingsHelp(editIntel || editANR ? TR("NVIDIA only.") : !nvidiaReported ? TR("Available once DLSS-G is running.")
                                  : !supportsDynamic ? TR("Not supported by this NVIDIA runtime.")
                                                     : TR("NVIDIA chooses the multiplier to reach the target FPS."));
                 return changed;
             });
-            SettingRow(TR("Target FPS"), nullptr, false, editIntel || !request.dynamic, [&] {
+            SettingRow(TR("Target FPS"), nullptr, false, editIntel || editANR || !request.dynamic, [&] {
                 int target = static_cast<int>(request.dynamicTargetFPS);
                 ImGui::SetNextItemWidth(Px(64.0f));
                 // Keep intermediate digits while typing 120; Apply validates.
@@ -245,20 +289,27 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
             });
 
             // HUD handling: XeFG uses A or B; Lite (C) is NVIDIA's.
-            SettingRow(TR("HUD"), nullptr, false, false, [&] {
+            SettingRow(TR("HUD"), nullptr, false, editANR, [&] {
                 auto& preset = draft.preset;
                 int index = preset == SD::DlssgPreset::C ? 2 : preset == SD::DlssgPreset::B ? 1 : 0;
                 const bool changed = Segmented("hud", index, {
                     {TR("Interpolate"), true, TR("Preset A: the HUD is interpolated with the scene.")},
                     {TR("Recompose"), true, TR("Preset B: the scene and HUD are generated separately for less HUD "
                                            "ghosting in motion, at a small GPU and VRAM cost.")},
-                    {TR("Lite"), !editIntel, editIntel ? TR("NVIDIA only; on XeFG it runs as Interpolate.")
+                    {TR("Lite"), !editIntel && !editANR, editIntel ? TR("NVIDIA only; on XeFG it runs as Interpolate.")
                                                    : TR("Preset C: NVIDIA's lighter Lite blending (DLSS-G 310.9.16 "
                                                         "or newer), without UI recomposition.")}});
                 if (changed) { preset = index == 2 ? SD::DlssgPreset::C : index == 1 ? SD::DlssgPreset::B : SD::DlssgPreset::A; }
                 return changed;
             });
-            SettingRow(TR("Latency"), nullptr, false, editIntel, [&] {
+            SettingRow(TR("Latency"), nullptr, false, editIntel || editANR, [&] {
+                if (editANR)
+                {
+                    int none = -1;
+                    Segmented("anrPacing", none, {{TR("ANR async pacing"), false,
+                        TR("ANR paces frames on its own presenting thread. Your Reflex choice is kept for NVIDIA.")}});
+                    return false;
+                }
                 if (editIntel)
                 {
                     int none = -1;
@@ -289,7 +340,7 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
             });
             SettingRow(TR("Frame limit"), nullptr, false, false, [&] {
                 int mode = static_cast<int>(draft.frameLimit);
-                const bool steadyAllowed = !editIntel || view.steadyWithXeFG;
+                const bool steadyAllowed = (!editIntel && !editANR) || view.steadyWithXeFG;
                 ImGui::SetNextItemWidth(Px(200.0f));
                 bool changed = Segmented("frameLimit", mode, {
                     {TRC("Off", "FrameLimit"), true, TR("No cap from TRP.")},
@@ -298,6 +349,7 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                         ? TR("TRP measures recent frame times and caps rendered frames just below what the "
                              "slower frames manage, so frames arrive evenly. Average FPS drops a little; dips "
                              "and stutter go. Frame generation multiplies from there.")
+                        : editANR ? TR("Off with ANR, which paces its own frames.")
                         : TR("Off with XeFG, which paces its own frames.")}});
                 if (changed) {
                     draft.frameLimit = static_cast<SD::FrameLimitMode>(mode);
@@ -318,7 +370,7 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                     ImGui::AlignTextToFramePadding();
                     const bool steadyApplied = draft.frameLimit == SD::FrameLimitMode::Steady && view.steadyRenderedFPS > 0;
                     ImGui::TextDisabled("%s", draft.frameLimit == SD::FrameLimitMode::Off ? TR("no cap") :
-                        !steadyAllowed ? TR("off with XeFG") :
+                        !steadyAllowed ? (editANR ? TR("off with ANR") : TR("off with XeFG")) :
                         steadyApplied ? TRF("now {:.0f} FPS rendered", view.steadyRenderedFPS).c_str() : TR("measuring"));
                 }
                 return changed;
@@ -327,22 +379,22 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
         }
 
         // Notes about the shared rows: pending switches and runtime limits.
-        if (!editIntel && intel && view.nvidiaSwitchBlocked)
+        if (!editIntel && !editANR && (intel || anr) && view.nvidiaSwitchBlocked)
             ImGui::TextColored(kOchre, "%s", TR("Switching to NVIDIA needs a restart this session: NR started before "
                                          "NVIDIA's runtime. Save as default, then restart Skyrim."));
         else if (view.requestedProvider != view.provider)
             ImGui::TextDisabled("%s", TR("Provider change pending; waiting for world inputs..."));
         if (view.frameGenerationRequested != view.hostFrameGenerationEnabled)
             ImGui::TextDisabled("%s", TR("Waiting for the current GPU frame to retire..."));
-        if (!editIntel && request.dynamic && nvidiaReported && !supportsDynamic)
+        if (!editIntel && !editANR && request.dynamic && nvidiaReported && !supportsDynamic)
         {
             ImGui::TextColored(kOchre, "%s", TR("A saved dynamic request is unsupported by this NVIDIA runtime."));
             ImGui::SameLine();
             if (ImGui::SmallButton(TR("Use fixed multiplier"))) { request.dynamic = false; }
         }
-        if (!editIntel && nvidiaReported && sourceState.generationLimited)
+        if (!editIntel && !editANR && nvidiaReported && sourceState.generationLimited)
             ImGui::TextColored(kOchre, "%s", TR("The runtime uses its supported count; your requested multiplier is kept."));
-        if (!editIntel)
+        if (!editIntel && !editANR)
         {
             const auto& lite = view.liteBlending;
             if (SD::UsesLiteBlending(draft.preset) &&
@@ -354,7 +406,7 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                 ImGui::TextColored(kOchre, TR("NVIDIA driver profile sets Preset %s; DLSS-G uses it instead"),
                                    SD::DriverPresetName(lite.driverPreset).c_str());
         }
-        else if (draft.preset == SD::DlssgPreset::C)
+        else if (editIntel && draft.preset == SD::DlssgPreset::C)
         {
             ImGui::TextDisabled("%s", TR("Lite is NVIDIA only; XeFG runs it as Interpolate."));
         }
@@ -433,22 +485,37 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                 return changed;
             });
             const auto& pacing = view.xefg.pacing;
-            const bool meteringReady = view.xefgTensorRequested && (pacing.flags & TheosRenderPipeline::XeFGPacing::Installed);
+            const bool xefgMeteringReady = view.xefgTensorRequested && (pacing.flags & TheosRenderPipeline::XeFGPacing::Installed);
+            const bool anrMeteringReady = editANR && anr && view.anrFlipAdmitted && !view.anrFlipRefused && !view.anrFlipUnsafe;
+            const bool meteringProvider = editIntel || editANR;
+            const bool meteringReady = editANR ? anrMeteringReady : xefgMeteringReady;
             const bool vsyncOn = draft.vsync == SD::VSyncMode::On;
-            SettingRow(TR("Flip metering"), nullptr, false, !editIntel || !meteringReady || vsyncOn, [&] {
-                bool meter = view.xefgFlipMetering;
+            SettingRow(TR("Flip metering"), nullptr, false, !meteringProvider || !meteringReady || vsyncOn, [&] {
+                bool meter = editANR ? view.anrFlipMetering : view.xefgFlipMetering;
                 const bool changed = ImGui::Checkbox("##metering", &meter);
-                if (changed) { SetXeFGFlipMetering(meter); }
-                DrawSettingsHelp(!editIntel ? xefgOnly
-                    : !meteringReady ? TR("Needs the XeFG tensor model running.")
+                if (changed) {
+                    if (editANR) { SetANRFlipMetering(meter); }
+                    else { SetXeFGFlipMetering(meter); }
+                }
+                DrawSettingsHelp(!meteringProvider ? xefgOnly
+                    : !meteringReady ? (
+                        editANR ? (!anr ? TR("Needs ANR running.")
+                                        : TR("NVIDIA flip metering is unavailable on this GPU or driver."))
+                                : TR("Needs the XeFG tensor model running."))
                     : vsyncOn ? TR("Unavailable while VSync is On.")
                     : TR("NVIDIA flip metering: compares driver timing with software timing. Changes live and is "
                          "not saved. The driver must accept metering for it to become active."));
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextDisabled(TR("session only%s"), meteringReady
-                    ? (pacing.flags & TheosRenderPipeline::XeFGPacing::Unavailable ? TR(" | driver unavailable")
-                       : pacing.flags & TheosRenderPipeline::XeFGPacing::Metered ? TR(" | driver active") : TR(" | driver idle")) : "");
+                const char* suffix = "";
+                if (editANR && anr) {
+                    suffix = (view.anrFlipUnsafe || view.anrFlipRefused || !view.anrFlipAdmitted) ? TR(" | driver unavailable")
+                        : view.anrFlipMetered ? TR(" | driver active") : TR(" | driver idle");
+                } else if (meteringReady) {
+                    suffix = (pacing.flags & TheosRenderPipeline::XeFGPacing::Unavailable) ? TR(" | driver unavailable")
+                        : (pacing.flags & TheosRenderPipeline::XeFGPacing::Metered) ? TR(" | driver active") : TR(" | driver idle");
+                }
+                ImGui::TextDisabled(TR("session only%s"), suffix);
                 // Live and session-only: not part of the settings draft.
                 return false;
             });

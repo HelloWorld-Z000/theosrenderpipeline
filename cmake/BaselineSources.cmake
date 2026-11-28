@@ -127,6 +127,8 @@ set(ARP_BASELINE_SOURCES
     src/SkyrimRuntime.h
     src/UpscaleType.h
     src/FrameGen/NeuralRenderingFeatureSession.h
+    src/FrameGen/ResearchNgxParameters.h
+    src/FrameGen/AnrRuntimeProbe.h
     src/FrameGen/NeuralRenderingCreationContext.h
     src/FrameGen/NeuralRenderingModulePathHook.h
     src/FrameGen/NeuralRenderingReconstruction.h

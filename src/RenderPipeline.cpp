@@ -9,6 +9,7 @@
 #include "FrameGen/SourceDLSSGBackend.h"
 #include "FrameGen/NRRenderSize.h"
 #include "PerformanceTuning.h"
+#include "PluginPaths.h"
 #include "UserSettings.h"
 #include "NvidiaBaselinePolicy.h"
 #include "PackagedDefaults.h"
@@ -38,6 +39,13 @@ void RenderPipeline::LoadINI()
 	CSimpleIniA ini;
 	ini.SetUnicode();
 	const auto loadResult = TheosRenderPipeline::UserSettings::Load(ini);
+	{
+		TheosRenderPipeline::ANR::HostConfig anr{};
+		anr.dll = TheosRenderPipeline::PluginPaths::FromUtf8(ini.GetValue("ANR", "RuntimePath", ""));
+		anr.multiplier = ini.GetLongValue("ANR", "Multiplier", 2);
+		anr.flipMetering = ini.GetBoolValue("ANR", "FlipMetering", true);
+		TheosRenderPipeline::SourceDLSSG::Backend::Get().ConfigureANR(anr);
+	}
 	if (loadResult < 0) {
 		logger::warn("Could not load Data\\SKSE\\Plugins\\TheosRenderPipeline.ini (rc={}), using defaults", static_cast<int>(loadResult));
 	}
@@ -157,6 +165,17 @@ bool RenderPipeline::SaveINI(const TheosRenderPipeline::Overlay::Layout* layout)
     // Preserve unrecognized and retired research keys from the loaded INI.
     const auto* frameGeneration = SourceFrameGeneration::GetSingleton();
     ini.SetBoolValue("FrameGeneration", "Enabled", frameGeneration->RuntimeInterpolationRequested());
+    {
+        const auto& backend = TheosRenderPipeline::SourceDLSSG::Backend::Get();
+        const bool saveANR = frameGeneration->settings.sourceDLSSG.provider == TheosRenderPipeline::FrameGenerationProvider::ANR;
+        // [FrameGeneration] Provider is the authoritative selector; clear legacy [PrivateANR] Enabled if present.
+        if (ini.GetSection("PrivateANR") != nullptr) {
+            ini.Delete("PrivateANR", "Enabled");
+        }
+        if (saveANR || backend.UsesANR()) {
+            ini.SetLongValue("ANR", "Multiplier", backend.RequestedANRMultiplier());
+        }
+    }
     const auto& sourceSettings = frameGeneration->settings;
     frameGeneration->StoreRuntimePaths(ini);
     frameGeneration->StoreUIComposition(ini);

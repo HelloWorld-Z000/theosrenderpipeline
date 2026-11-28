@@ -386,6 +386,16 @@ void OverlayUI::RequestFrameGeneration(bool enabled)
     SourceFrameGeneration::GetSingleton()->RequestRuntimeInterpolation(enabled);
 }
 
+void OverlayUI::RequestANRMultiplier(unsigned multiplier)
+{
+    TheosRenderPipeline::SourceDLSSG::Backend::Get().RequestANRMultiplier(multiplier);
+}
+
+void OverlayUI::SetANRFlipMetering(bool enabled)
+{
+    TheosRenderPipeline::SourceDLSSG::Backend::Get().ConfigureANRFlipMetering(enabled);
+}
+
 void OverlayUI::SetXeFGFlipMetering(bool enabled)
 {
     TheosRenderPipeline::SourceDLSSG::Backend::Get().ConfigureXeFGFlipMetering(enabled);

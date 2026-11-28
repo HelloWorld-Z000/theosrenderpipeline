@@ -123,7 +123,11 @@ void OverlayUI::DescribeFrameView(FrameView& view) const
     else
     {
         std::snprintf(view.generationTitle, sizeof(view.generationTitle), "%s",
-                      view.nvidiaHostActive ? (view.provider == TheosRenderPipeline::FrameGenerationProvider::XeFG ? TR("XeFG off") : TR("DLSS-G off")) : TR("Generation unavailable"));
+                      view.nvidiaHostActive
+                          ? (view.provider == TheosRenderPipeline::FrameGenerationProvider::ANR ? TR("ANR off") :
+                             view.provider == TheosRenderPipeline::FrameGenerationProvider::XeFG ? TR("XeFG off")
+                                                                                                   : TR("DLSS-G off"))
+                          : TR("Generation unavailable"));
     }
     // NVIDIA App and driver overrides never stop TRP; they colour the box they change.
     const auto& app = view.nvidiaApp;

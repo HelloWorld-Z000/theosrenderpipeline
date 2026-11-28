@@ -44,6 +44,18 @@ if(TRP_ENABLE_PASCAL_RESEARCH)
     target_compile_definitions(TheosRenderPipeline PRIVATE TRP_ENABLE_PASCAL_RESEARCH)
 endif()
 option(TRP_ENABLE_NEURAL_RENDERING "Include Neural Rendering integration and controls" ON)
+set(TRP_ANR_CORE_SOURCES
+    src/FrameGen/AnrSceneSignature.cpp
+    src/FrameGen/AnrCompanionTransport.cpp
+    src/FrameGen/AnrAsyncStats.cpp
+    src/FrameGen/AnrPresenter.cpp
+    src/FrameGen/AnrAsyncPresenter.cpp
+)
+target_sources(${PROJECT_NAME} PRIVATE ${TRP_ANR_CORE_SOURCES} src/FrameGen/AnrHost.cpp)
+set_source_files_properties(${TRP_ANR_CORE_SOURCES} PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_DEFINITIONS "UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX")
+target_link_libraries(${PROJECT_NAME} PRIVATE bcrypt)
 option(TRP_ENABLE_OPTIONAL_FEATURES "Include optional Ada/Ampere/Turing MFG compatibility" ON)
 option(TRP_BUILD_XEFG_TENSOR_HELPER "Build the optional XeFG helper from separately supplied dependencies" OFF)
 if(TRP_BUILD_XEFG_TENSOR_HELPER)
@@ -321,6 +333,18 @@ if(TRP_BUILD_COMPATIBILITY_TESTS)
     target_compile_definitions(TRPSourceHostLifecycleTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(TRPSourceHostLifecycleTests PRIVATE src "${TRP_SIMPLEINI_INCLUDE_DIR}" "${TRP_STREAMLINE_INCLUDE_DIR}")
     add_test(NAME SourceHostLifecycle COMMAND TRPSourceHostLifecycleTests)
+    add_executable(TRPAnrUnitTests tests/AnrUnitTests.cpp
+        src/FrameGen/AnrSceneSignature.cpp
+        src/FrameGen/AnrCompanionTransport.cpp
+        src/FrameGen/AnrAsyncStats.cpp
+        src/FrameGen/AnrPresenter.cpp
+        src/FrameGen/AnrAsyncPresenter.cpp)
+    target_compile_features(TRPAnrUnitTests PRIVATE cxx_std_23)
+    target_compile_definitions(TRPAnrUnitTests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_include_directories(TRPAnrUnitTests PRIVATE src "${TRP_NGX_SDK_DIR}/include" "${TRP_STREAMLINE_INCLUDE_DIR}")
+    target_link_libraries(TRPAnrUnitTests PRIVATE d3d12 dxgi d3dcompiler bcrypt)
+    add_test(NAME AnrUnitTests COMMAND TRPAnrUnitTests)
+    set_tests_properties(AnrUnitTests PROPERTIES TIMEOUT 30)
     add_executable(TRPStartupHintsTests tests/StartupHintsTests.cpp)
     target_compile_features(TRPStartupHintsTests PRIVATE cxx_std_23)
     target_include_directories(TRPStartupHintsTests PRIVATE src)

@@ -35,6 +35,7 @@
 #include "SlowPresentGate.h"
 #include "PipelineCache.h"
 #include "XeFGSettleGate.h"
+#include "AnrHost.h"
 #if defined(ARP_DEVELOPER_DIAGNOSTICS)
 #include "FrameGen/SourceOutputCapture.h"
 #endif
@@ -64,6 +65,30 @@ namespace TheosRenderPipeline::SourceDLSSG
 		}
 		FrameGenerationProvider Provider() const { return provider_; }
 		FrameGenerationProvider RequestedProvider() const { return requestedProvider_.load(); }
+		bool UsesANR() const { return provider_ == FrameGenerationProvider::ANR; }
+		UINT NativeBufferCount() const { return anr_.NativeBufferCount(); }
+		void ConfigureANR(const ANR::HostConfig& config) { anr_.Configure(config, attempted_); }
+		bool ANRRuntimeAvailable() const { return anr_.RuntimeAvailable(); }
+		std::string ANRRuntimeSummary() const { return anr_.RuntimeSummary(); }
+		bool ANRAsync() const { return anr_.Active(); }
+		void RequestANR(bool enabled) { anr_.SetEnabled(enabled); }
+		bool ANRRequested() const { return anr_.Enabled(); }
+		unsigned RequestedANRMultiplier() const { return anr_.RequestedMultiplier(); }
+		void RequestANRMultiplier(unsigned multiplier) { anr_.RequestMultiplier(multiplier); }
+		void ConfigureANRFlipMetering(bool enabled) { anr_.SetFlipMetering(enabled); }
+		bool ANRFlipMetering() const { return anr_.FlipMeteringEnabled(); }
+		ANR::FlipMeteringSnapshot ANRFlipMeteringState() const { return anr_.FlipMeteringState(); }
+		ID3D12Resource* ANRAsyncTarget(const D3D12_RESOURCE_DESC& native) { return anr_.AcquireTarget(native); }
+		HRESULT PresentANRAsync(UINT sync, UINT flags);
+		HRESULT TestANRAsyncPresent() { return anr_.TestPresent(); }
+		HRESULT SetANRColorSpace1(IDXGISwapChain3* fallbackChain, DXGI_COLOR_SPACE_TYPE colorSpace)
+		{
+			return anr_.SetColorSpace1(fallbackChain, colorSpace);
+		}
+		HRESULT GetANRFullscreenState(BOOL* fullscreen, IDXGIOutput** target)
+		{
+			return anr_.GetFullscreenState(fullscreen, target);
+		}
 		const XeFGSnapshot& XeFGState() const { return xefg_.Snapshot(); }
 		const std::string& XeFGUnlockStatus() const { return xefg_.UnlockStatus(); }
 		const std::string& XeFGTensorStatus() const { return xefg_.TensorStatus(); }
@@ -95,9 +120,19 @@ namespace TheosRenderPipeline::SourceDLSSG
 		}
 		// The line under the Frame generation provider; a guide refusal replaces it.
 		const std::string& ProviderStatus() const { return guideRefusal_.empty() ? providerStatus_ : guideRefusal_; }
-		bool GenerationActive() const { return Ready() && !startupTransport_ && !nativePresenterFallback_ && !presenterReplacement_.Pending() && (provider_ == FrameGenerationProvider::XeFG ? xefg_.Snapshot().enabled : session_.Snapshot().GenerationActive()); }
-		unsigned EffectiveMultiplier() const { return startupTransport_ || nativePresenterFallback_ ? 1 : provider_ == FrameGenerationProvider::XeFG ? xefg_.Snapshot().generatedFrames+1 : session_.Snapshot().options.numFramesToGenerate + 1; }
-		std::uint32_t FrameIndex() const { return startupTransport_ ? transportFrame_ : nativePresenterFallback_ || presenterReplacement_.Pending() ? replacementFrame_ : provider_ == FrameGenerationProvider::XeFG ? xefg_.Snapshot().frameId : nvidiaNeedsPresent_ ? xefg_.Snapshot().frameId + 1 : session_.Snapshot().frameIndex; }
+		bool GenerationActive() const
+		{
+			if (UsesANR()) { return Ready() && anr_.Generating(); }
+			return Ready() && !startupTransport_ && !nativePresenterFallback_ && !presenterReplacement_.Pending() &&
+				(provider_ == FrameGenerationProvider::XeFG ? xefg_.Snapshot().enabled : session_.Snapshot().GenerationActive());
+		}
+		unsigned EffectiveMultiplier() const
+		{
+			if (UsesANR()) { return anr_.EffectiveMultiplier(); }
+			return startupTransport_ || nativePresenterFallback_ ? 1 : provider_ == FrameGenerationProvider::XeFG ?
+				xefg_.Snapshot().generatedFrames + 1 : session_.Snapshot().options.numFramesToGenerate + 1;
+		}
+		std::uint32_t FrameIndex() const { return startupTransport_ ? transportFrame_ : nativePresenterFallback_ || UsesANR() || presenterReplacement_.Pending() ? replacementFrame_ : provider_ == FrameGenerationProvider::XeFG ? xefg_.Snapshot().frameId : nvidiaNeedsPresent_ ? xefg_.Snapshot().frameId + 1 : session_.Snapshot().frameIndex; }
 		bool ApplyProviderSwitch(SwapChain& wrapper);
 		bool PresenterRecoveryPending() const { return presenterReplacement_.Pending(); }
 		// A live switch to NVIDIA would be refused: NR initialized NGX before
@@ -360,8 +395,10 @@ namespace TheosRenderPipeline::SourceDLSSG
 		bool providerCapabilitiesKnown_{}, nativePresenterFallback_{}, fallbackPrepared_{};
 		PresenterReplacement presenterReplacement_;
 		FrameGenerationProvider replacementProvider_{FrameGenerationProvider::XeFG};
+		ANR::Host anr_;
 		std::uint32_t replacementFrame_{};
 		HRESULT ReleasePresenter(SwapChain& wrapper);
+		void CountRealPresentForTransition();
 		sl::Result reportedStateQueryResult_{ sl::Result::eOk };
 		sl::Result reportedOptionsResult_{ sl::Result::eOk };
 		std::atomic<bool> dlssgVSyncOffRequired_{};

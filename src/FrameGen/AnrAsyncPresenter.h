@@ -31,6 +31,8 @@ namespace TheosRenderPipeline::ANR
         bool companion{};
         HRESULT fault{ S_OK };
         FlipMeteringSnapshot flipMetering{};
+        std::uint64_t presentedBatches{};
+        std::uint64_t presentedOutputs{};
     };
 
     // Where the presenting thread's log lines go; null discards them.

@@ -1,3 +1,4 @@
+#include "FrameTelemetry.h"
 #include "FrameGen/AnrCutGuard.h"
 #include "FrameGen/AnrD3D12Primitives.h"
 #include "FrameGen/AnrDisplayWindow.h"
@@ -482,6 +483,29 @@ namespace
             Require(!bad.Available() && !bad.rejectionReason.empty(), "non-PE file is rejected cleanly");
         }
     }
+
+    void TestOutputRateSampler()
+    {
+        Telemetry::OutputRateSampler sampler;
+        // Simulate 40 base FPS with ANR x4 (4 outputs per batch, 25 ms per batch).
+        std::uint64_t batches = 1;
+        std::uint64_t outputs = 4;
+        sampler.Update(0.0, { Telemetry::OutputSource::ANR, 1, batches, outputs, true });
+        Require(!sampler.Rate().available, "baseline sample is not yet available");
+        for (int i = 1; i <= 40; ++i) {
+            ++batches;
+            outputs += 4;
+            sampler.Update(i * 25.0, { Telemetry::OutputSource::ANR, 1, batches, outputs, true });
+        }
+        Require(sampler.Rate().available && sampler.Rate().source == Telemetry::OutputSource::ANR,
+            "ANR output rate becomes available after 1 second");
+        Require(std::abs(sampler.Rate().fps - 160.0f) < 0.5f,
+            "ANR x4 at 40 base FPS reports ~160 FPS runtime output");
+
+        // Epoch bump (e.g. resize / re-attach) cleanly re-baselines without a spike.
+        sampler.Update(1025.0, { Telemetry::OutputSource::ANR, 2, 1, 4, true });
+        Require(!sampler.Rate().available, "ANR epoch bump re-baselines output rate");
+    }
 }
 
 int main()
@@ -493,6 +517,7 @@ int main()
     TestWarpPrimitivesAndSignature();
     TestFlipMetering();
     TestRuntimeProbe();
-    std::puts("PASS ANR unit tests (CutGuard, DisplayWindow, SelectPhases, ResearchParameters, WARP D3D12 primitives, FlipMetering, RuntimeProbe)");
+    TestOutputRateSampler();
+    std::puts("PASS ANR unit tests (CutGuard, DisplayWindow, SelectPhases, ResearchParameters, WARP D3D12 primitives, FlipMetering, RuntimeProbe, OutputRateSampler)");
     return 0;
 }

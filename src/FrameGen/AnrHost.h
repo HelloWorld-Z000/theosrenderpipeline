@@ -60,6 +60,8 @@ namespace TheosRenderPipeline::ANR
         // Three: a two-buffer chain made Present wait (x4 77.8 -> 83.6 FPS, LoreRim 2026-11-24).
         UINT NativeBufferCount() const { return presenter_ ? 3u : 2u; }
         bool Generating() const { return presenter_ && presenter_->Snapshot().generating; }
+        AsyncSnapshot Snapshot() const { return presenter_ ? presenter_->Snapshot() : AsyncSnapshot{}; }
+        std::uint64_t Epoch() const { return epoch_.load(std::memory_order_relaxed); }
         unsigned EffectiveMultiplier() const
         {
             return presenter_ ? (std::max)(presenter_->Snapshot().lastBatch, 1u) : 1u;
@@ -102,6 +104,7 @@ namespace TheosRenderPipeline::ANR
         std::atomic<bool> requested_{};
         std::atomic<bool> flipMetering_{ true };
         std::atomic<std::uint64_t> transitionEpoch_{ 0 };
+        std::atomic<std::uint64_t> epoch_{ 0 };
         bool gpuWaitActive_{};
         std::array<std::uint64_t, static_cast<std::size_t>(SourceDLSSG::Work::Count)> previousFrame_{};
 

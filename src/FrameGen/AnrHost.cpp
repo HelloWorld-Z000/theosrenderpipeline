@@ -106,7 +106,9 @@ namespace TheosRenderPipeline::ANR
         if (!presenter_ || !native) { return E_INVALIDARG; }
         Microsoft::WRL::ComPtr<IDXGISwapChain3> chain;
         if (FAILED(native->QueryInterface(IID_PPV_ARGS(&chain)))) { return E_NOINTERFACE; }
-        return presenter_->Attach(chain.Get());
+        const auto hr = presenter_->Attach(chain.Get());
+        if (SUCCEEDED(hr)) { epoch_.fetch_add(1, std::memory_order_relaxed); }
+        return hr;
     }
 
     HRESULT Host::Flush()

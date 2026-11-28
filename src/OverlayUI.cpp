@@ -318,7 +318,12 @@ void OverlayUI::UpdateFrameStats()
 		if (NvidiaHost::GetSingleton()->StartupConfigured()) {
 			const auto& source = TheosRenderPipeline::SourceDLSSG::Backend::Get();
 			const auto& session = source.Snapshot();
-			if (source.Provider() == TheosRenderPipeline::FrameGenerationProvider::XeFG) {
+			if (source.UsesANR()) {
+				const auto anr = source.ANRSnapshot();
+				output = { TheosRenderPipeline::Telemetry::OutputSource::ANR, source.ANREpoch(),
+					anr.presentedBatches, anr.presentedOutputs,
+					source.Ready() && SUCCEEDED(anr.fault) && anr.presentedBatches > 0 };
+			} else if (source.Provider() == TheosRenderPipeline::FrameGenerationProvider::XeFG) {
 				const auto& intel = source.XeFGState();
 				output = {TheosRenderPipeline::Telemetry::OutputSource::XeFG, intel.epoch, intel.presents,
 					intel.totalOutputs, source.Ready() && intel.presents > 0};

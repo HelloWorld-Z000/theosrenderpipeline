@@ -78,6 +78,8 @@ namespace TheosRenderPipeline::SourceDLSSG
 		void ConfigureANRFlipMetering(bool enabled) { anr_.SetFlipMetering(enabled); }
 		bool ANRFlipMetering() const { return anr_.FlipMeteringEnabled(); }
 		ANR::FlipMeteringSnapshot ANRFlipMeteringState() const { return anr_.FlipMeteringState(); }
+		ANR::AsyncSnapshot ANRSnapshot() const { return anr_.Snapshot(); }
+		std::uint64_t ANREpoch() const { return anr_.Epoch(); }
 		ID3D12Resource* ANRAsyncTarget(const D3D12_RESOURCE_DESC& native) { return anr_.AcquireTarget(native); }
 		HRESULT PresentANRAsync(UINT sync, UINT flags);
 		HRESULT TestANRAsyncPresent() { return anr_.TestPresent(); }

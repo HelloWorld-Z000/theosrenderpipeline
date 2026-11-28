@@ -7,7 +7,7 @@
 
 namespace TheosRenderPipeline::Telemetry
 {
-	enum class OutputSource { Unavailable, DXGI, Streamline, XeFG };
+	enum class OutputSource { Unavailable, DXGI, Streamline, XeFG, ANR };
 
 	struct OutputCounter
 	{

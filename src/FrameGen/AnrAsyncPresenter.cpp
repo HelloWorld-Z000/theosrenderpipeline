@@ -173,6 +173,8 @@ namespace TheosRenderPipeline::ANR
         // The pacing thread's progress, and whether the render thread is waiting
         // for a slot that pacing has not presented yet (pacing is behind).
         std::atomic<UINT64> presentedSequence{};
+        std::atomic<std::uint64_t> presentedBatches{};
+        std::atomic<std::uint64_t> presentedOutputs{};
         std::atomic<bool> renderBlocked{};
 
         // Presenting thread.
@@ -639,6 +641,10 @@ namespace TheosRenderPipeline::ANR
             }
             wake.notify_all();
             lastBatch.store(batchOccluded ? (std::max)(presentedVisible, 1u) : count, std::memory_order_relaxed);
+            if (presentedVisible > 0) {
+                presentedOutputs.fetch_add(presentedVisible, std::memory_order_relaxed);
+            }
+            presentedBatches.fetch_add(1, std::memory_order_release);
             stats.ObserveBatchComplete(batch.decision, intervalMs, tighten, flipMetering.Snapshot(), Clock::now());
             return hr;
         }
@@ -1134,7 +1140,10 @@ namespace TheosRenderPipeline::ANR
     AsyncSnapshot AsyncPresenter::Snapshot() const
     {
         const auto& s = *state_;
-        return { s.lastBatch.load(), s.generating.load(), s.companion.Active(), s.fault.load(), s.flipMetering.Snapshot() };
+        const auto batches = s.presentedBatches.load(std::memory_order_acquire);
+        const auto outputs = s.presentedOutputs.load(std::memory_order_relaxed);
+        return { s.lastBatch.load(), s.generating.load(), s.companion.Active(), s.fault.load(),
+            s.flipMetering.Snapshot(), batches, outputs };
     }
 
     std::string AsyncPresenter::Status() const

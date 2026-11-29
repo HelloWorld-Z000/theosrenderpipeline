@@ -131,6 +131,8 @@ namespace TheosRenderPipeline::SourceDLSSG
         HRESULT Submit(Work a_work);
 		HRESULT Discard(Work a_work); // Close an unsubmitted list; fence/slot values remain unchanged.
 		HRESULT Drain();
+		// Waits on the CPU until a_work's fence reaches a_value (0 returns at once).
+		HRESULT WaitRetired(Work a_work, std::uint64_t a_value);
 		void SetRetirementWaitPolicy(RetirementWaitPolicy a_policy) { waitPolicy_ = a_policy; }
 		// Returns and clears the most recent wait that outlasted one slice.
 		bool TakeExtendedWait(RetirementWaitDiagnostics& a_wait);
@@ -138,6 +140,12 @@ namespace TheosRenderPipeline::SourceDLSSG
 		const InteropFailureDiagnostics& LastFailure() const { return failure_; }
 		bool Ready() const { return ready_ && SUCCEEDED(fault_); }
 		std::uint64_t LastValue(Work a_work) const;
+		// The fence Submit signals with LastValue, for another queue to wait on.
+		ID3D12Fence* Fence(Work a_work) const
+		{
+			const auto index = static_cast<std::size_t>(a_work);
+			return index < work_.size() ? work_[index].fence12.Get() : nullptr;
+		}
 		std::size_t CurrentSlot(Work a_work) const;
 		// Every list from Begin to Submit is timed when the timer is enabled.
 		D3D12StageTimer& Timer() { return timer_; }

@@ -26,6 +26,8 @@ namespace TheosRenderPipeline::SourceDLSSG
 	{
 		FrameGenerationProvider provider{FrameGenerationProvider::NVIDIA};
 		VSyncMode vsync{VSyncMode::Auto};
+		// NVIDIA driver flip metering (used by XeFG tensor model and ANR). Live; saved.
+		bool flipMetering{ true };
 		XeFGOptions xefg{};
 		int reflexMode{ 1 };
 		int outputFPSLimit{ 0 };
@@ -77,6 +79,9 @@ namespace TheosRenderPipeline::SourceDLSSG
 	{
 		if (!ValidProvider(static_cast<int>(value.provider))) { value.provider = FrameGenerationProvider::NVIDIA; }
 		value.vsync = SanitizeVSync(value.vsync);
+		value.generation = SanitizeGenerationRequest(value.generation);
+		// Single unified multiplier shared across NVIDIA DLSS-G, Intel XeFG, and ANR.
+		value.xefg.generatedFrames = value.generation.generatedFrames;
 		value.xefg = SanitizeXeFG(value.xefg);
 		value.xefgSceneChangeThreshold = SanitizeXeFGSceneChange(value.xefgSceneChangeThreshold);
 		value.communityLens = SanitizeCommunityLens(static_cast<long>(value.communityLens));
@@ -86,7 +91,6 @@ namespace TheosRenderPipeline::SourceDLSSG
 		value.outputFPSLimit = std::clamp(value.outputFPSLimit, 0, 1000);
 		if (static_cast<int>(value.frameLimit) < 0 || static_cast<int>(value.frameLimit) > 2) { value.frameLimit = FrameLimitMode::Off; }
 		if (value.frameLimit == FrameLimitMode::Fixed && !value.outputFPSLimit) { value.frameLimit = FrameLimitMode::Off; }
-		value.generation = SanitizeGenerationRequest(value.generation);
 		if (!ValidPreset(static_cast<int>(value.preset))) { value.preset = DlssgPreset::B; }
 		value.neuralTuning = NeuralRendering::SanitizeBuild14Tuning(value.neuralTuning);
         value.neuralObjectMasks = NeuralRendering::SanitizeObjectMask(value.neuralObjectMasks);
@@ -106,6 +110,14 @@ namespace TheosRenderPipeline::SourceDLSSG
 		value.provider = static_cast<FrameGenerationProvider>(ini.GetLongValue("FrameGeneration", "Provider", 0));
 		const auto vsync = ini.GetLongValue("FrameGeneration", "VSync", 0);
 		value.vsync = vsync >= 0 && vsync <= 2 ? static_cast<VSyncMode>(vsync) : VSyncMode::Auto;
+		{
+			const bool hasUnifiedFlip = ini.GetValue("FrameGeneration", "FlipMetering", nullptr) != nullptr;
+			const bool hasLegacyANRFlip = ini.GetValue("ANR", "FlipMetering", nullptr) != nullptr;
+			value.flipMetering = hasUnifiedFlip ? ini.GetBoolValue("FrameGeneration", "FlipMetering", true) : true;
+			if ((!hasUnifiedFlip || value.flipMetering) && hasLegacyANRFlip) {
+				value.flipMetering = ini.GetBoolValue("ANR", "FlipMetering", value.flipMetering);
+			}
+		}
 		value.xefgFrameTime = ini.GetBoolValue("FrameGeneration", "XeFGFrameTime", true);
 		value.xefgTensorCores = ini.GetBoolValue("FrameGeneration", "XeFGTensorCores", false);
 		value.xefgEvenPacing = ini.GetBoolValue("FrameGeneration", "XeFGEvenPacing", false);
@@ -114,18 +126,59 @@ namespace TheosRenderPipeline::SourceDLSSG
 			static_cast<long>(CommunityLensMode::WithHUD)));
 		value.xefgSceneChangeThreshold = static_cast<float>(ini.GetDoubleValue("FrameGeneration", "XeFGSceneChangeThreshold",
 			XeFGDefaultSceneChangeThreshold));
-		value.xefg.generatedFrames = static_cast<std::uint32_t>(std::clamp(ini.GetLongValue("FrameGeneration", "XeFGMultiplier", 2), 2L, static_cast<long>(XeFGMaxGeneratedFrames+1))-1);
-		// Development INIs kept a multiplier behind a separate opt-in; off meant x2.
-		if (!ini.GetBoolValue("FrameGeneration", "XeFGExperimentalMFG", true)) { value.xefg.generatedFrames = 1; }
+		{
+			const bool hasUnified = ini.GetValue("FrameGeneration", "Multiplier", nullptr) != nullptr;
+			const bool hasLegacyXeFG = ini.GetValue("FrameGeneration", "XeFGMultiplier", nullptr) != nullptr;
+			const bool hasLegacyNvidia = ini.GetValue(section, "GeneratedFrames", nullptr) != nullptr;
+			const bool hasLegacyANR = ini.GetValue("ANR", "Multiplier", nullptr) != nullptr;
+			long multiplier = hasUnified ? ini.GetLongValue("FrameGeneration", "Multiplier", 2) : 2;
+			// Packaged defaults supply [FrameGeneration] Multiplier=2; if an existing User.ini
+			// only has a legacy provider multiplier, migrate that value instead of resetting to x2.
+			if (!hasUnified || (multiplier == 2 && (hasLegacyXeFG || hasLegacyNvidia || hasLegacyANR))) {
+				if (value.provider == FrameGenerationProvider::XeFG && hasLegacyXeFG) {
+					multiplier = ini.GetLongValue("FrameGeneration", "XeFGMultiplier", 2);
+				} else if (value.provider == FrameGenerationProvider::ANR && hasLegacyANR) {
+					multiplier = ini.GetLongValue("ANR", "Multiplier", 2);
+				} else if (hasLegacyNvidia) {
+					multiplier = ini.GetLongValue(section, "GeneratedFrames", 1) + 1;
+				} else if (hasLegacyXeFG) {
+					multiplier = ini.GetLongValue("FrameGeneration", "XeFGMultiplier", 2);
+				} else if (hasLegacyANR) {
+					multiplier = ini.GetLongValue("ANR", "Multiplier", 2);
+				}
+			}
+			// Development INIs kept a multiplier behind a separate opt-in; off meant x2.
+			if (value.provider == FrameGenerationProvider::XeFG && !ini.GetBoolValue("FrameGeneration", "XeFGExperimentalMFG", true)) {
+				multiplier = 2;
+			}
+			value.generation.generatedFrames = static_cast<std::uint32_t>(
+				std::clamp(multiplier, 2L, static_cast<long>(XeFGMaxGeneratedFrames + 1)) - 1);
+			value.xefg.generatedFrames = value.generation.generatedFrames;
+		}
 		value.reflexMode = static_cast<int>(ini.GetLongValue(section, "ReflexMode", 1));
 		// The original label said raster FPS, but the pinned runtime caps total
 		// output. Preserve the old numeric value; never silently multiply it.
-		value.outputFPSLimit = static_cast<int>(ini.GetLongValue(section, "OutputFPSLimit",
-			ini.GetLongValue(section, "RasterFPSLimit", 0)));
-		// Without the key, a saved output cap means Fixed.
-		value.frameLimit = static_cast<FrameLimitMode>(ini.GetLongValue(section, "FrameLimit",
-			static_cast<long>(value.outputFPSLimit > 0 ? FrameLimitMode::Fixed : FrameLimitMode::Off)));
-		value.generation.generatedFrames = static_cast<std::uint32_t>(ini.GetLongValue(section, "GeneratedFrames", 1));
+		{
+			const bool hasUnifiedLimit = ini.GetValue("FrameGeneration", "OutputFPSLimit", nullptr) != nullptr;
+			const bool hasLegacyLimit = ini.GetValue(section, "OutputFPSLimit", nullptr) != nullptr ||
+				ini.GetValue(section, "RasterFPSLimit", nullptr) != nullptr;
+			value.outputFPSLimit = hasUnifiedLimit ?
+				static_cast<int>(ini.GetLongValue("FrameGeneration", "OutputFPSLimit", 0)) : 0;
+			if ((!hasUnifiedLimit || value.outputFPSLimit == 0) && hasLegacyLimit) {
+				value.outputFPSLimit = static_cast<int>(ini.GetLongValue(section, "OutputFPSLimit",
+					ini.GetLongValue(section, "RasterFPSLimit", 0)));
+			}
+			const bool hasUnifiedMode = ini.GetValue("FrameGeneration", "FrameLimit", nullptr) != nullptr;
+			const bool hasLegacyMode = ini.GetValue(section, "FrameLimit", nullptr) != nullptr;
+			const long unifiedMode = hasUnifiedMode ? ini.GetLongValue("FrameGeneration", "FrameLimit", 0) : 0;
+			if (hasUnifiedMode && !(unifiedMode == 0 && (hasLegacyMode || (!hasUnifiedLimit && value.outputFPSLimit > 0)))) {
+				value.frameLimit = static_cast<FrameLimitMode>(unifiedMode);
+			} else {
+				// Without the key, a saved output cap means Fixed.
+				value.frameLimit = static_cast<FrameLimitMode>(ini.GetLongValue(section, "FrameLimit",
+					static_cast<long>(value.outputFPSLimit > 0 ? FrameLimitMode::Fixed : FrameLimitMode::Off)));
+			}
+		}
 		value.generation.dynamic = ini.GetBoolValue(section, "DynamicMFG", false);
 		value.generation.dynamicTargetFPS = static_cast<std::uint32_t>(ini.GetLongValue(section, "DynamicTargetFPS", 0));
 		// Earlier INIs saved only UIRecomposition: on is Preset B, off is A.
@@ -164,7 +217,11 @@ namespace TheosRenderPipeline::SourceDLSSG
 		value = SanitizePreferences(value);
 		constexpr auto section = "SourceDLSSG";
 		ini.SetLongValue("FrameGeneration", "Provider", static_cast<int>(value.provider));
+		ini.SetLongValue("FrameGeneration", "Multiplier", static_cast<long>(value.generation.generatedFrames + 1));
 		ini.SetLongValue("FrameGeneration", "VSync", static_cast<int>(value.vsync));
+		ini.SetBoolValue("FrameGeneration", "FlipMetering", value.flipMetering);
+		ini.SetLongValue("FrameGeneration", "FrameLimit", static_cast<long>(value.frameLimit));
+		ini.SetLongValue("FrameGeneration", "OutputFPSLimit", value.outputFPSLimit);
 		ini.SetBoolValue("FrameGeneration", "XeFGFrameTime", value.xefgFrameTime);
 		ini.SetBoolValue("FrameGeneration", "XeFGTensorCores", value.xefgTensorCores);
 		ini.SetBoolValue("FrameGeneration", "XeFGEvenPacing", value.xefgEvenPacing);
@@ -173,12 +230,14 @@ namespace TheosRenderPipeline::SourceDLSSG
 		ini.Delete("Upscaling", "FSRVersion");
 		ini.SetDoubleValue("FrameGeneration", "XeFGSceneChangeThreshold", value.xefgSceneChangeThreshold);
 		ini.Delete("FrameGeneration", "XeFGExperimentalMFG");
-		ini.SetLongValue("FrameGeneration", "XeFGMultiplier", value.xefg.generatedFrames+1);
+		ini.Delete("FrameGeneration", "XeFGMultiplier");
+		ini.Delete("ANR", "Multiplier");
+		ini.Delete("ANR", "FlipMetering");
 		ini.SetLongValue(section, "ReflexMode", value.reflexMode);
-		ini.SetLongValue(section, "OutputFPSLimit", value.outputFPSLimit);
-		ini.SetLongValue(section, "FrameLimit", static_cast<long>(value.frameLimit));
+		ini.Delete(section, "OutputFPSLimit");
+		ini.Delete(section, "FrameLimit");
 		ini.Delete(section, "RasterFPSLimit");
-		ini.SetLongValue(section, "GeneratedFrames", value.generation.generatedFrames);
+		ini.Delete(section, "GeneratedFrames");
 		ini.SetBoolValue(section, "DynamicMFG", value.generation.dynamic);
 		ini.SetLongValue(section, "DynamicTargetFPS", value.generation.dynamicTargetFPS);
 		ini.SetLongValue(section, "FrameGenerationPreset", static_cast<long>(value.preset));

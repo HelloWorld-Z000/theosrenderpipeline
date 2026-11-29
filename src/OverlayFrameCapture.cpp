@@ -351,6 +351,20 @@ OverlayUI::FrameView OverlayUI::CaptureFrameView()
     view.requestedProvider = backend.RequestedProvider();
     view.providerStatus = backend.ProviderStatus();
     view.nvidiaSwitchBlocked = backend.NvidiaSwitchBlocked();
+    view.anrAvailable = backend.ANRRuntimeAvailable();
+    view.anrRuntimeSummary = backend.ANRRuntimeSummary();
+    view.anrMultiplier = backend.RequestedANRMultiplier();
+    view.anrFlipMetering = backend.ANRFlipMetering();
+    {
+        const auto fm = backend.ANRFlipMeteringState();
+        view.anrFlipAdmitted = fm.admitted;
+        view.anrFlipConfigured = fm.configured;
+        view.anrFlipMetered = fm.metered;
+        view.anrFlipRefused = fm.refused;
+        view.anrFlipUnsafe = fm.unsafe;
+        view.anrFlipFeedback = fm.feedback;
+        view.anrFlipMeteredCalls = fm.meteredCalls;
+    }
     view.uiRecomposition = backend.UIRecompositionConfiguration();
     view.xefg = backend.XeFGState();
     view.xefgUnlockStatus = backend.XeFGUnlockStatus();

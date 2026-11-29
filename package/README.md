@@ -610,3 +610,19 @@ pin"). If HIP/ZLUDA still crashes, disable the integrated GPU in Device Manager
 **Reports.** If something goes wrong, copy
 `TheosRenderPipeline.log` from `Documents\My Games\Skyrim Special Edition\SKSE`
 before starting Skyrim again, and include your GPU and driver version.
+
+## ANR frame generation (experimental)
+
+Both Standard and Universal support user-supplied ANR frame-generation runtimes
+(x2-x6, UI layer + HUD-less composition, scene-cut guard, and optional NVIDIA
+driver flip metering). TRP does not bundle any ANR binaries.
+
+To use ANR, place your ANR `nvngx_dlssg.dll` in either:
+- `Data\SKSE\Plugins\TheosRenderPipeline\ANR\nvngx_dlssg.dll`, or
+- `Data\SKSE\Plugins\TheosRenderPipeline\ANR\Apex Neural Rendering FG\dlssg\nvngx_dlssg.dll`
+(or set `RuntimePath` under `[ANR]` in `TheosRenderPipeline.User.ini`).
+
+B19 (SDR only) and B20 (SDR + HDR10) are identified automatically; newer builds
+that export the required NGX D3D12 entry points are admitted automatically with
+HDR10 enabled. Select **Frame generation > Provider > ANR (experimental)** and
+click **Apply** (or **Save as default**).

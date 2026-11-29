@@ -110,6 +110,17 @@ struct OverlayUI::FrameView
     TheosRenderPipeline::FrameGenerationProvider provider{}, requestedProvider{};
     std::string providerStatus;
     bool nvidiaSwitchBlocked{};
+    bool anrAvailable{};
+    std::string anrRuntimeSummary;
+    unsigned anrMultiplier{2};
+    bool anrFlipMetering{true};
+    bool anrFlipAdmitted{};
+    bool anrFlipConfigured{};
+    bool anrFlipMetered{};
+    bool anrFlipRefused{};
+    bool anrFlipUnsafe{};
+    std::uint32_t anrFlipFeedback{};
+    std::uint64_t anrFlipMeteredCalls{};
     bool uiRecomposition{};
     TheosRenderPipeline::XeFGSnapshot xefg{};
     std::string xefgUnlockStatus;

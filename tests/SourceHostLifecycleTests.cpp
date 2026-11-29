@@ -104,6 +104,22 @@ int main()
     Require(NormalizeProviderRequest(FrameGenerationProvider::NVIDIA, true) == FrameGenerationProvider::NVIDIA &&
         NormalizeProviderRequest(FrameGenerationProvider::XeFG, true) == FrameGenerationProvider::XeFG,
         "available NVIDIA keeps both live provider choices");
+    Require(ValidProvider(static_cast<int>(FrameGenerationProvider::ANR)), "ANR is admitted as a live provider");
+    Require(NormalizeProviderRequest(FrameGenerationProvider::ANR, true) == FrameGenerationProvider::ANR &&
+        NormalizeProviderRequest(FrameGenerationProvider::ANR, false) == FrameGenerationProvider::ANR,
+        "ANR provider stays selectable on both NVIDIA and non-NVIDIA GPUs");
+    {
+        CSimpleIniA ini;
+        SourceDLSSG::Preferences settings;
+        settings.provider = FrameGenerationProvider::ANR;
+        SourceDLSSG::StorePreferences(ini, settings);
+        const auto saved = SourceDLSSG::LoadPreferences(ini);
+        Require(saved.provider == FrameGenerationProvider::ANR, "saved ANR provider round-trips through preferences");
+        const auto nvidiaStartup = SelectProviderStartup(false, true, saved.provider);
+        const auto amdStartup = SelectProviderStartup(true, false, saved.provider);
+        Require(nvidiaStartup.presenter == FrameGenerationProvider::ANR && amdStartup.presenter == FrameGenerationProvider::ANR,
+            "saved ANR provider selects ANR at startup regardless of GPU vendor");
+    }
     Require(NvidiaSwitchNeedsRestart(false, true), "NR-initialized NGX before Streamline refuses the live NVIDIA switch");
     Require(!NvidiaSwitchNeedsRestart(false, false), "XeSS start without NR still switches to NVIDIA live");
     Require(!NvidiaSwitchNeedsRestart(true, true), "Streamline initialized before NR keeps live switching");

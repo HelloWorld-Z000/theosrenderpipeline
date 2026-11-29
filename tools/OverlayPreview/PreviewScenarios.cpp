@@ -402,6 +402,7 @@ PreviewScenario TensorRefused()
     view.xefgUnlockStatus = "XeFG model safely refused; official 1.3.4 x2 retained: model catalog not recognised";
     view.xefgTensorStatus = view.xefgUnlockStatus;
     scenario.applied.sourceDLSSG.xefgTensorCores = true;
+    scenario.applied.sourceDLSSG.generation.generatedFrames = 4;
     scenario.applied.sourceDLSSG.xefg.generatedFrames = 4;
     scenario.applied.sourceDLSSG.xefg.experimentalMFG = true;
     scenario.draft = scenario.applied;
@@ -532,6 +533,7 @@ PreviewScenario EvenPacing()
     view.xefg.experimentalMFG = true;
     view.effectiveMultiplier = 4;
     scenario.applied.sourceDLSSG.xefgTensorCores = true;
+    scenario.applied.sourceDLSSG.generation.generatedFrames = 3;
     scenario.applied.sourceDLSSG.xefg.generatedFrames = 3;
     scenario.applied.sourceDLSSG.xefg.experimentalMFG = true;
     scenario.applied.sourceDLSSG.xefgEvenPacing = true;

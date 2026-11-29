@@ -97,15 +97,23 @@ int main()
 	empty.xefg = {true, 5};
 	empty.generation.generatedFrames = 5;
 	StorePreferences(ini, empty);
-	Require(LoadPreferences(ini) == empty, "XeFG x6 opt-in round trips without replacing NVIDIA x6");
-	Require(!ini.GetValue("FrameGeneration", "XeFGExperimentalMFG"), "the separate opt-in key is retired");
-	Require(SanitizePreferences(Preferences{.xefg = {false, 3}}).xefg.experimentalMFG &&
-		!SanitizePreferences(Preferences{.xefg = {true, 1}}).xefg.experimentalMFG, "x3-x6 alone request the unlock");
-	ini.SetBoolValue("FrameGeneration", "XeFGExperimentalMFG", false);
-	Require(LoadPreferences(ini).xefg == XeFGOptions{false, 1}, "a development INI with the opt-in off stays x2");
-	ini.SetBoolValue("FrameGeneration", "XeFGExperimentalMFG", true);
-	Require(LoadPreferences(ini).xefg == XeFGOptions{true, 5}, "a development INI with the opt-in on keeps x6");
-	ini.Delete("FrameGeneration", "XeFGExperimentalMFG");
+	Require(LoadPreferences(ini) == empty, "unified x6 multiplier round trips cleanly");
+	Require(!ini.GetValue("FrameGeneration", "XeFGExperimentalMFG") &&
+		!ini.GetValue("FrameGeneration", "XeFGMultiplier") &&
+		!ini.GetValue("SourceDLSSG", "GeneratedFrames"),
+		"legacy per-provider multiplier and opt-in keys are retired on save");
+	Require(ini.GetLongValue("FrameGeneration", "Multiplier", 0) == 6, "unified [FrameGeneration] Multiplier written");
+	Require(SanitizePreferences(Preferences{.generation = {.generatedFrames = 3}}).xefg.experimentalMFG &&
+		!SanitizePreferences(Preferences{.generation = {.generatedFrames = 1}}).xefg.experimentalMFG, "x3-x6 alone request the unlock");
+	{
+		CSimpleIniA devIni;
+		devIni.SetLongValue("FrameGeneration", "Provider", static_cast<long>(FrameGenerationProvider::XeFG));
+		devIni.SetLongValue("FrameGeneration", "XeFGMultiplier", 6);
+		devIni.SetBoolValue("FrameGeneration", "XeFGExperimentalMFG", false);
+		Require(LoadPreferences(devIni).xefg == XeFGOptions{false, 1}, "a development INI with the opt-in off stays x2");
+		devIni.SetBoolValue("FrameGeneration", "XeFGExperimentalMFG", true);
+		Require(LoadPreferences(devIni).xefg == XeFGOptions{true, 5}, "a development INI with the opt-in on keeps x6");
+	}
 	Require(XeFGCount({false, 3}, 3) == 1 && XeFGCount({true, 3}, 1) == 1, "disabled or refused MFG retains x2");
 	Require(XeFGCount({true, 3}, 3) == 3 && XeFGCount({true, 2}, 3) == 2, "separate XeFG x3/x4 counts");
 	Require(XeFGCount({true, 5}, 5) == 5 && XeFGCount({true, 5}, 3) == 3, "x6 respects admitted capacity");
@@ -126,19 +134,44 @@ int main()
 		"resident unlock does not defeat disable or absent capacity");
 	Require(SanitizeXeFG({true, 99}).generatedFrames == 5 && SanitizeXeFG({true, 0}).generatedFrames == 1,
 		"bounded experimental counts");
-	ini.SetLongValue("FrameGeneration", "XeFGMultiplier", 99);
-	Require(LoadPreferences(ini).xefg.generatedFrames == 5, "excess INI multiplier clamps to x6");
-	ini.SetLongValue("FrameGeneration", "XeFGMultiplier", 0);
-	Require(LoadPreferences(ini).xefg.generatedFrames == 1, "invalid low INI multiplier clamps to x2");
+	{
+		CSimpleIniA clampIni;
+		clampIni.SetLongValue("FrameGeneration", "Multiplier", 99);
+		Require(LoadPreferences(clampIni).xefg.generatedFrames == 5, "excess INI multiplier clamps to x6");
+		clampIni.SetLongValue("FrameGeneration", "Multiplier", 0);
+		Require(LoadPreferences(clampIni).xefg.generatedFrames == 1, "invalid low INI multiplier clamps to x2");
+		// Legacy user overrides overlaid onto packaged defaults ([FrameGeneration] Multiplier=2, FlipMetering=true).
+		CSimpleIniA migrated;
+		migrated.SetLongValue("FrameGeneration", "Multiplier", 2);
+		migrated.SetBoolValue("FrameGeneration", "FlipMetering", true);
+		migrated.SetLongValue("FrameGeneration", "FrameLimit", 0);
+		migrated.SetLongValue("FrameGeneration", "OutputFPSLimit", 0);
+		migrated.SetLongValue("SourceDLSSG", "GeneratedFrames", 3);
+		migrated.SetLongValue("SourceDLSSG", "FrameLimit", 1);
+		migrated.SetLongValue("SourceDLSSG", "OutputFPSLimit", 120);
+		migrated.SetBoolValue("ANR", "FlipMetering", false);
+		const auto mig = LoadPreferences(migrated);
+		Require(mig.generation.generatedFrames == 3 && mig.xefg.generatedFrames == 3, "legacy GeneratedFrames migrates over default Multiplier=2");
+		Require(!mig.flipMetering, "legacy [ANR] FlipMetering=false migrates over default FlipMetering=true");
+		Require(mig.frameLimit == FrameLimitMode::Fixed && mig.outputFPSLimit == 120, "legacy [SourceDLSSG] FrameLimit/OutputFPSLimit migrate");
+		StorePreferences(migrated, mig);
+		Require(migrated.GetLongValue("FrameGeneration", "Multiplier", 0) == 4 &&
+			!migrated.GetBoolValue("FrameGeneration", "FlipMetering", true) &&
+			migrated.GetLongValue("FrameGeneration", "OutputFPSLimit", 0) == 120 &&
+			!migrated.GetValue("SourceDLSSG", "GeneratedFrames", nullptr) &&
+			!migrated.GetValue("ANR", "FlipMetering", nullptr),
+			"saving migrated preferences writes unified [FrameGeneration] keys and removes legacy duplicates");
+	}
 	ini.Reset();
 	Require(ini.LoadData("[SourceDLSSG]\nNRPasses=2\nNRInputScale=0.75\nNRPreset=1\nNRIntensity=0.4\n") >= 0, "old INI");
 	auto old = LoadPreferences(ini);
 	Require(old.provider == FrameGenerationProvider::NVIDIA, "missing provider preserves NVIDIA startup");
 	old.provider = FrameGenerationProvider::XeFG;
 	old.generation.generatedFrames = 3;
+	old.xefg = {true, 3};
 	old.reflexMode = 2;
 	StorePreferences(ini, old);
-	Require(LoadPreferences(ini) == old, "XeFG selection retains NVIDIA multiplier/latency and all NR settings");
+	Require(LoadPreferences(ini) == old, "XeFG selection retains unified multiplier, latency and all NR settings");
 	ini.SetLongValue("FrameGeneration", "Provider", 42);
 	Require(LoadPreferences(ini).provider == FrameGenerationProvider::NVIDIA, "unknown provider safely defaults to NVIDIA");
 	StorePreferences(ini, old);

@@ -534,6 +534,13 @@ namespace TheosRenderPipeline::SourceDLSSG
 		return S_OK;
 	}
 
+	HRESULT Interop::WaitRetired(Work a_work, std::uint64_t a_value)
+	{
+		auto* work = Get(a_work);
+		if (!work || !work->fence12) { return E_UNEXPECTED; }
+		return a_value ? WaitCPU(*work, (std::min)(a_value, work->value)) : S_OK;
+	}
+
 	std::uint64_t Interop::LastValue(Work a_work) const
 	{
 		const auto index = static_cast<std::size_t>(a_work);

@@ -159,7 +159,11 @@ namespace TheosRenderPipeline::SourceDLSSG
 		logger::info("[SourceDLSSG] startup stage=module-ownership directory={} communityShaders={}", directory_.string(), CommunityShaders::Active());
 		// Keep one owner for the configured modules. Versions do not gate loading.
 		for (const auto* name : kStreamlineModules) {
-			if (HasConflictingLoadedModule(directory_ / name, CommunityShaders::Active())) {
+			bool allowSeparate = CommunityShaders::Active();
+			// ANR's runtime shares its file name with NVIDIA's DLSS-G module, loaded
+			// from ANR's own folder; allow Streamline to load NVIDIA's copy alongside it.
+			if (std::wstring_view(name) == L"nvngx_dlssg.dll" && anr_.RuntimeLoaded()) { allowSeparate = true; }
+			if (HasConflictingLoadedModule(directory_ / name, allowSeparate)) {
 				return Check(E_UNEXPECTED, std::format("{} already loaded by another owner", std::filesystem::path(name).string()).c_str());
 			}
 		}
@@ -386,17 +390,28 @@ namespace TheosRenderPipeline::SourceDLSSG
 		const auto startup = SelectProviderStartup(xeSSStartup || fsrStartup, NvidiaFrameGenerationAvailable(), RequestedProvider());
 		RequestProvider(startup.requested);
 		provider_ = startup.presenter;
+		if (anr_.TryOpenForStartup(device12_.Get(), provider_ == FrameGenerationProvider::ANR, providerStatus_)) {
+			provider_ = FrameGenerationProvider::ANR;
+			RequestProvider(FrameGenerationProvider::ANR);
+		} else if (provider_ == FrameGenerationProvider::ANR) {
+			const auto fb = SelectProviderStartup(xeSSStartup || fsrStartup, NvidiaFrameGenerationAvailable(), FrameGenerationProvider::NVIDIA);
+			RequestProvider(fb.requested);
+			provider_ = fb.presenter;
+		}
+		const bool anrStartup = UsesANR();
 		const bool intelStartup = provider_ == FrameGenerationProvider::XeFG;
 		// Keep the compatibility startup scope through swapchain creation and
 		// the initial NVIDIA session, as on the accepted NVIDIA path.
 		std::unique_ptr<MFGUnlock::StartupScope> nvidiaStartup;
-		if (!intelStartup) { nvidiaStartup = std::make_unique<MFGUnlock::StartupScope>(mfgUnlock_); }
-		if (intelStartup) {
+		if (!intelStartup && !anrStartup) { nvidiaStartup = std::make_unique<MFGUnlock::StartupScope>(mfgUnlock_); }
+		if (anrStartup) {
+			logger::info("[ANR] startup selected a native DXGI presenter");
+		} else if (intelStartup) {
 			logger::info("[FrameGeneration] Intel startup uses XeFG/XeLL; NVIDIA runtimes are not initialized");
 		} else if (!InitializeNvidia(a_directory) && !EnterStartupTransport()) { return fault_; }
 		logger::info("[FrameGeneration] startup upscaler={} requested={} presenter={}",
 			communityShaders ? "Community Shaders" : fsrStartup ? "FSR" : xeSSStartup ? "XeSS" : "DLSS/DLAA",
-			ProviderName(startup.requested), ProviderName(startup.presenter));
+			ProviderName(RequestedProvider()), ProviderName(provider_));
 		D3D12_COMMAND_QUEUE_DESC queueDesc{};
 		queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
 		if (!Check(device12_->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue_)), "presenting queue") ||
@@ -421,7 +436,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 			logger::warn("[DLSSNR Source] presenting queue does not expose GPU timestamp frequency; CPU boundary timing remains available");
 		}
 #endif
-		if (!intelStartup && !startupTransport_ && !UpgradeNvidiaFactory() && !EnterStartupTransport()) { return fault_; }
+		if (!intelStartup && !anrStartup && !startupTransport_ && !UpgradeNvidiaFactory() && !EnterStartupTransport()) { return fault_; }
 		auto desc = a_desc;
 		window_ = a_desc.OutputWindow;
 		{
@@ -430,6 +445,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 			if (hdr.enabled) {
 				if (CommunityShaders::Active()) { reason = "Community Shaders owns HDR on this route"; }
 				else if (!HDROutputEligibleFormat(a_desc.BufferDesc.Format)) { reason = "producer does not finish in 8-bit SDR"; }
+				else if (anrStartup && !anr_.SupportsHDR10()) { reason = "ANR B19 supports SDR only (upgrade to B20 or newer for HDR10)"; }
 				else { hdrNative_ = true; reason = "waiting for display state"; }
 			}
 			hdrRequested_ = hdr.enabled;
@@ -439,7 +455,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 				static_cast<int>(a_desc.BufferDesc.Format), reason);
 		}
 		desc.BufferDesc.Format = NativeFormat(a_desc.BufferDesc.Format);
-		desc.BufferCount = 2;
+		desc.BufferCount = NativeBufferCount();
 		desc.Flags &= ~(0x2000u | 0x4000u);
 		// The pinned DLSS-G runtime submits immediate Presents with ALLOW_TEARING,
 		// including generation-off startup. DXGI requires this creation flag.
@@ -465,7 +481,9 @@ namespace TheosRenderPipeline::SourceDLSSG
 			provider_ = FrameGenerationProvider::NVIDIA;
 		}
 		presenterAttempted_ = true; // Never fall back after any presenter factory call, even if it returns failure.
-		if (startupTransport_) {
+		if (anrStartup) {
+			if (!Check(nativeFactory_->CreateSwapChain(anr_.Queue(), &desc, &native), "ANR native swapchain")) { return fault_; }
+		} else if (startupTransport_) {
 			if (!Check(nativeFactory_->CreateSwapChain(queue_.Get(), &desc, &native), "normal startup transport")) { return fault_; }
 		} else if (intelStartup) {
 			if (!CheckXeFG(xefg_.Create(device12_.Get(), queue_.Get(), nativeFactory_.Get(), desc, XeFGStartupInvertedDepth(communityShaders), &native, 0,
@@ -499,7 +517,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 		// Steady measures first; only a Fixed cap applies from the first frame.
 		session_.RequestOutputFrameLimitUs(static_cast<FrameLimitMode>(frameLimit_.load(std::memory_order_relaxed)) == FrameLimitMode::Fixed ?
 			OutputFrameLimitUs(outputFPSLimit_.load(std::memory_order_relaxed)) : 0);
-		if (!intelStartup && !startupTransport_) {
+		if (!intelStartup && !anrStartup && !startupTransport_) {
 			if (!CheckSession(session_.Start(api_, 1))) { return fault_; }
 			nvidiaSessionStarted_ = true;
 			mfgUnlock_.Tick();
@@ -510,9 +528,16 @@ namespace TheosRenderPipeline::SourceDLSSG
 		if (!wrapper) { return E_OUTOFMEMORY; }
 		const auto rebuild = wrapper->RebuildBuffers();
 		if (FAILED(rebuild)) { wrapper->Release(); return rebuild; }
+		if (anr_.Active()) {
+			if (FAILED(anr_.Attach(native.Get()))) {
+				wrapper->Release();
+				return Check(E_NOINTERFACE, "ANR async presenter swapchain"), fault_;
+			}
+		}
 		ready_ = true;
-		status_ = startupTransport_ ? providerStatus_ : "source Streamline swapchain ready; generation off until valid inputs";
-		logger::info("[SourceDLSSG] {} {}x{} format={} buffers=2", status_, desc.BufferDesc.Width, desc.BufferDesc.Height, static_cast<int>(desc.BufferDesc.Format));
+		status_ = startupTransport_ || anrStartup ? providerStatus_ : "source Streamline swapchain ready; generation off until valid inputs";
+		logger::info("[SourceDLSSG] {} {}x{} format={} buffers={}", status_, desc.BufferDesc.Width, desc.BufferDesc.Height,
+			static_cast<int>(desc.BufferDesc.Format), desc.BufferCount);
 		*a_result = wrapper;
 		return S_OK;
 	}
@@ -710,7 +735,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 			}
 		}
 		guides.displayWidth = a_width; guides.displayHeight = a_height;
-		if (nativePresenterFallback_) { fallbackPrepared_ = true; return true; }
+		if (nativePresenterFallback_ || UsesANR()) { fallbackPrepared_ = true; return true; }
 		if (nvidiaNeedsPresent_) { return true; } // Establish the new native presenter before Reflex markers.
 		if (provider_ == FrameGenerationProvider::XeFG) {
 			if (!CheckXeFG(xefg_.Prepare(frameConstants_, XeFGFrameTimeConfiguration()))) { return false; }
@@ -824,6 +849,9 @@ namespace TheosRenderPipeline::SourceDLSSG
 			const auto flags = xefg_.PacingStats().flags;
 			meter = XeFGPacing::CanMeter(flags);
 		}
+		else if (UsesANR() && anr_.CanAutoMeter()) {
+			meter = true;
+		}
 		const bool required = provider_ == FrameGenerationProvider::NVIDIA && DLSSGVSyncOffRequired() &&
 			!startupTransport_ && !nativePresenterFallback_ && session_.Snapshot().GenerationActive();
 		return {VSyncConfigurationMode(), meter, (presenterDesc_.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0, required};
@@ -838,7 +866,8 @@ namespace TheosRenderPipeline::SourceDLSSG
 		}
 		if (!previous.observed || previous.submission != submission || previous.provider != provider_ || previous.result != result) {
 			logger::info("[Presentation] VSync policy={} provider={} incomingSync={} incomingFlags=0x{:X} submittedSync={} submittedFlags=0x{:X} autoMetering={} dlssgRequiresOff={} result=0x{:08X}",
-				VSyncName(submission.mode), provider_ == FrameGenerationProvider::XeFG ? "XeFG" : "NVIDIA",
+				VSyncName(submission.mode),
+				UsesANR() ? "ANR" : provider_ == FrameGenerationProvider::XeFG ? "XeFG" : "NVIDIA",
 				submission.incomingSync, submission.incomingFlags, submission.sync, submission.flags,
 				submission.autoMetering, submission.autoRequiredOff, static_cast<unsigned>(result));
 		}
@@ -874,8 +903,10 @@ namespace TheosRenderPipeline::SourceDLSSG
 				PresetLabel(PresetConfiguration()));
 		}
 		session_.RequestOnlyGenerated(XeFGOnlyGenerated());
-		session_.RequestOutputFrameLimitUs(UpdateFrameLimit());
-		const bool prepared = nativePresenterFallback_ ? fallbackPrepared_ : provider_ == FrameGenerationProvider::XeFG ? xefg_.Snapshot().prepared :
+		const auto frameLimitUs = UpdateFrameLimit();
+		session_.RequestOutputFrameLimitUs(frameLimitUs);
+		anr_.SetOutputFrameLimitUs(frameLimitUs);
+		const bool prepared = nativePresenterFallback_ || UsesANR() ? fallbackPrepared_ : provider_ == FrameGenerationProvider::XeFG ? xefg_.Snapshot().prepared :
 			session_.Snapshot().stage == SessionStage::Rendering;
 		if (prepared) {
 			if (uiSource_ && !Check(interop_.CopyInput(uiSource_.Get(), ui_), "late UI copy")) { return fault_; }
@@ -1006,8 +1037,20 @@ namespace TheosRenderPipeline::SourceDLSSG
 			xefgFrameAlternate_ = NeuralRendering::EffectiveModelRate(options.reconstruction.modelRate) == NeuralRendering::ModelRate::EveryOtherFrame;
 		}
 #endif
-		if (!Check(outputResult, "record native output copy/conversion") ||
-			!Check(interop_.Submit(Work::SwapChain), "submit native output copy")) { return fault_; }
+		if (!Check(outputResult, "record native output copy/conversion")) { return fault_; }
+		if (UsesANR() && anr_.Active()) {
+			const bool hdr10Layers = hdrOutputPass_ != nullptr && hdrLayersComposed;
+			anr_.RecordBeforePresent(list, a_destination,
+				hdr10Layers ? hdrOutputPass_->HudlessTarget() : hudless_.texture12.Get(),
+				hdr10Layers ? hdrOutputPass_->UITarget() : ui_.texture12.Get(),
+				depth_.texture12.Get(), motion_.texture12.Get(),
+				frameConstants_, FrameIndex() + 1, generationAllowed, prepared, uiSource_ != nullptr,
+				rendererHDR, hdrLayersComposed, outputColorSpace, providerStatus_);
+		}
+		if (!Check(interop_.Submit(Work::SwapChain), "submit native output copy")) { return fault_; }
+		if (UsesANR() && anr_.Active()) {
+			anr_.StageAfterSubmit(interop_.Fence(Work::SwapChain), interop_.LastValue(Work::SwapChain));
+		}
 		xefgSubmitTime_ = std::chrono::steady_clock::now();
 		xefgBeatPaced_ = false; xefgBeatHoldMs_ = 0;
 		if (provider_ == FrameGenerationProvider::XeFG && XeFGModelBeatRequested() &&
@@ -1120,7 +1163,16 @@ namespace TheosRenderPipeline::SourceDLSSG
 				Check(interop_.Drain(), "native fallback input retirement") ? a_result : fault_;
 		}
 		providerSwitchPending_ = PreflightProviderSwitch();
-		if (provider_ == FrameGenerationProvider::XeFG) {
+		if (UsesANR()) {
+			fallbackPrepared_ = false;
+			++replacementFrame_;
+			HRESULT reuseError = S_OK;
+			const char* reuseStage = nullptr;
+			if (anr_.TryGpuInputReuse(interop_, providerSwitchPending_, XeFGGpuInputWait(), reuseError, reuseStage)) {
+				if (FAILED(reuseError)) { Check(reuseError, reuseStage); return fault_; }
+			} else if (!Check(interop_.WaitForInputReaders(nullptr, 0), "ANR queue bridge") ||
+				!Check(interop_.Drain(), "ANR input retirement")) { return fault_; }
+		} else if (provider_ == FrameGenerationProvider::XeFG) {
 			if (!CheckXeFG(xefg_.AfterPresent(a_result))) { return fault_; }
 			// ONLY_NOW tags record Intel's input copies in the submitted SwapChain
 			// list, whose completion also covers the late output/NR readers. The
@@ -1178,14 +1230,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 		// Between frames: the next Prepare and BeforePresent both see any new
 		// display state, and the colour space changes before that frame's Present.
 		if (SUCCEEDED(a_result)) { PollDisplayHDR(false); }
-		if (SUCCEEDED(a_result) && !TransitionBlocked()) {
-			auto remaining = transitionWarmupPresents_.load(std::memory_order_acquire);
-			while (remaining && !transitionWarmupPresents_.compare_exchange_weak(
-				remaining, remaining - 1, std::memory_order_acq_rel)) {}
-			if (remaining == 1) {
-				logger::info("[SourceDLSSG] transition warm-up complete; generation may resume on the next frame");
-			}
-		}
+		if (a_result == S_OK) { CountRealPresentForTransition(); }
 		const auto& state = session_.Snapshot();
 		{
 			// Frame generation's cost depends on these. A change restarts the
@@ -1298,10 +1343,27 @@ namespace TheosRenderPipeline::SourceDLSSG
 		transitionWarmupPresents_.store(
 			a_blocked ? 0 : TransitionWarmupPresents, std::memory_order_release);
 		if (a_blocked) {
+			anr_.AdvanceTransitionEpoch();
 			logger::info("[SourceDLSSG] transition gate closed; generated presentation is suspended");
 		} else {
 			logger::info("[SourceDLSSG] transition gate opened; waiting for three real presents before generation resumes");
 		}
+	}
+	void Backend::CountRealPresentForTransition()
+	{
+		if (TransitionBlocked()) { return; }
+		auto remaining = transitionWarmupPresents_.load(std::memory_order_acquire);
+		while (remaining && !transitionWarmupPresents_.compare_exchange_weak(
+			remaining, remaining - 1, std::memory_order_acq_rel)) {}
+		if (remaining == 1) {
+			logger::info("[SourceDLSSG] transition warm-up complete; generation may resume on the next frame");
+		}
+	}
+	HRESULT Backend::PresentANRAsync(UINT sync, UINT flags)
+	{
+		const auto result = anr_.Present(sync, flags);
+		if (FAILED(result)) { Check(result, "ANR presenting thread"); }
+		return result;
 	}
 	bool Backend::Quiesce(RetirementPurpose purpose)
 	{
@@ -1312,6 +1374,8 @@ namespace TheosRenderPipeline::SourceDLSSG
 		if (!ready_) { return SUCCEEDED(interop_.Drain()); }
 		if (!nativePresenterFallback_ && !presenterReplacement_.Pending() && provider_ == FrameGenerationProvider::XeFG) {
 			if (!CheckXeFG(xefg_.Disable())) { return false; }
+		} else if (!nativePresenterFallback_ && !presenterReplacement_.Pending() && UsesANR()) {
+			if (const auto flushed = anr_.Flush(); FAILED(flushed)) { return Check(flushed, "flush the ANR presenting thread"); }
 		} else if (!nativePresenterFallback_ && !presenterReplacement_.Pending() &&
 			session_.Snapshot().stage != SessionStage::Stopped && !CheckSession(session_.Stop())) { return false; }
 		bool retainedNeural = false;
@@ -1413,7 +1477,9 @@ namespace TheosRenderPipeline::SourceDLSSG
 		if (requested == hdrRequested_ || !Ready()) { return false; }
 		const char* refused = !requested || hdrNative_ ? nullptr :
 			CommunityShaders::Active() ? "Community Shaders owns HDR on this route" :
-			!HDROutputEligibleFormat(a_gameFormat) ? "producer does not finish in 8-bit SDR" : nullptr;
+			!HDROutputEligibleFormat(a_gameFormat) ? "producer does not finish in 8-bit SDR" :
+			UsesANR() && !anr_.SupportsHDR10() ? "ANR B19 supports SDR only (upgrade to B20 or newer for HDR10)" :
+			nullptr;
 		if (requested && !hdrNative_ && !refused) { return true; } // FinishHDRStart publishes the result.
 		hdrRequested_ = requested;
 		logger::info("[HDROutput] live requested={} native={} {}", requested, hdrNative_,
@@ -1477,14 +1543,18 @@ namespace TheosRenderPipeline::SourceDLSSG
 		if (!hdrNative_ || !retainedNative_ || FAILED(retainedNative_.As(&chain))) { return; }
 		auto space = HDRSignalled() ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 		UINT support{};
+		const auto setColorSpace = [&](DXGI_COLOR_SPACE_TYPE target) {
+			if (UsesANR() && anr_.Active()) { return anr_.SetColorSpace1(chain.Get(), target); }
+			return chain->SetColorSpace1(target);
+		};
 		HRESULT result = chain->CheckColorSpaceSupport(space, &support);
-		if (SUCCEEDED(result) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)) { result = chain->SetColorSpace1(space); }
+		if (SUCCEEDED(result) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)) { result = setColorSpace(space); }
 		else if (SUCCEEDED(result)) { result = DXGI_ERROR_UNSUPPORTED; }
 		if (FAILED(result) && HDRSignalled()) {
 			logger::warn("[HDROutput] HDR10 colour space rejected (0x{:08X}); SDR output", static_cast<std::uint32_t>(result));
 			hdrDisplay_ = false;
 			space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-			result = chain->SetColorSpace1(space);
+			result = setColorSpace(space);
 			std::scoped_lock lock(hdrMutex_);
 			hdrState_.display = false; hdrState_.reason = "display rejected the HDR10 colour space; SDR output";
 		}
@@ -1542,7 +1612,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 	}
 	bool Backend::ResumeAfterResize()
 	{
-		if (startupTransport_ || nativePresenterFallback_) { return Ready(); }
+		if (startupTransport_ || nativePresenterFallback_ || UsesANR()) { return Ready(); }
 		if (nvidiaNeedsPresent_) { return Ready(); }
 		if (provider_ == FrameGenerationProvider::XeFG) { xefg_.ResetHistory(); return Ready(); }
 		return Ready() && CheckSession(session_.ResumeAfterResize());
@@ -1570,13 +1640,16 @@ namespace TheosRenderPipeline::SourceDLSSG
 		const auto request = RequestedProvider();
 		if ((request == provider_ && !recreateXeFG_) || !cameraAvailable_ || TransitionBlocked()) { return false; }
 		if (request == FrameGenerationProvider::NVIDIA && !NvidiaFrameGenerationAvailable()) {
-			providerStatus_ = "NVIDIA frame generation unavailable; Intel presenter retained";
+			providerStatus_ = "NVIDIA frame generation unavailable; current presenter retained";
 			RequestProvider(provider_); return false;
 		}
 		if (request == FrameGenerationProvider::NVIDIA && NvidiaSwitchBlocked()) {
-			providerStatus_ = "NVIDIA switch needs a restart (NR started first); Intel presenter retained";
+			providerStatus_ = "NVIDIA switch needs a restart (NR started first); current presenter retained";
 			logger::warn("[FrameGeneration] NVIDIA frame generation needs a restart: NR started NVIDIA NGX before "
-				"Streamline in this XeSS session. Intel presenter retained; save NVIDIA and restart, or switch before enabling NR.");
+				"Streamline in this session. Current presenter retained; save NVIDIA and restart, or switch before enabling NR.");
+			RequestProvider(provider_); return false;
+		}
+		if (request == FrameGenerationProvider::ANR && !anr_.PreflightSwitch(providerStatus_)) {
 			RequestProvider(provider_); return false;
 		}
 		if (request == FrameGenerationProvider::XeFG) {
@@ -1613,7 +1686,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 	std::uint32_t Backend::UpdateFrameLimit()
 	{
 		const auto mode = EffectiveFrameLimit(static_cast<FrameLimitMode>(frameLimit_.load(std::memory_order_relaxed)),
-			provider_ == FrameGenerationProvider::XeFG, SteadyWithXeFG());
+			provider_ == FrameGenerationProvider::XeFG || UsesANR(), SteadyWithXeFG());
 		const auto now = std::chrono::steady_clock::now();
 		const bool measured = steadyLast_.time_since_epoch().count() != 0;
 		const double intervalUs = measured ? std::chrono::duration<double, std::micro>(now - steadyLast_).count() : 0;
@@ -1626,6 +1699,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 		// The limiters cap output, so scale the rendered cap by this frame's multiplier.
 		const unsigned outputs = provider_ == FrameGenerationProvider::XeFG ?
 			(xefg_.Snapshot().enabled ? xefg_.Snapshot().generatedFrames + 1 : 1u) :
+			UsesANR() ? anr_.EffectiveMultiplier() :
 			(GenerationEnabled(session_.Snapshot().options.mode) ? session_.Snapshot().options.numFramesToGenerate + 1 : 1u);
 		// Generation turning on, off or changing multiplier changes the cost and
 		// starts with stalls; measure afresh once they have passed.
@@ -1642,6 +1716,14 @@ namespace TheosRenderPipeline::SourceDLSSG
 	}
 	HRESULT Backend::CreatePresenter(FrameGenerationProvider provider, IDXGISwapChain** result)
 	{
+		auto desc = presenterDesc_;
+		desc.BufferCount = 2;
+		desc.Flags &= ~UINT(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+		if (provider == FrameGenerationProvider::ANR) {
+			if (const auto opened = anr_.OpenForSwitch(device12_.Get()); FAILED(opened)) { return opened; }
+			desc.BufferCount = NativeBufferCount();
+			return nativeFactory_->CreateSwapChain(anr_.Queue(), &desc, result);
+		}
 		std::unique_ptr<MFGUnlock::StartupScope> nvidiaStartup;
 		if (provider == FrameGenerationProvider::NVIDIA) {
 			nvidiaStartup = std::make_unique<MFGUnlock::StartupScope>(mfgUnlock_);
@@ -1649,17 +1731,20 @@ namespace TheosRenderPipeline::SourceDLSSG
 				!UpgradeNvidiaFactory()) { return fault_; }
 		}
 		return provider == FrameGenerationProvider::XeFG ?
-			xefg_.Create(device12_.Get(), queue_.Get(), nativeFactory_.Get(), presenterDesc_,
+			xefg_.Create(device12_.Get(), queue_.Get(), nativeFactory_.Get(), desc,
 				frameConstants_.depthInverted == sl::eTrue, result, replacementFrame_, XeFGConfiguration(),
 				IntelPipelines(XeFGPipelineCache(), xefg_.PipelineCacheName(), xefg_.RuntimeModule()), replacementNative_.Get(), XeFGVSyncCadence()) :
-			streamlineFactory_->CreateSwapChain(queue_.Get(), &presenterDesc_, result);
+			streamlineFactory_->CreateSwapChain(queue_.Get(), &desc, result);
 	}
 	HRESULT Backend::ReleasePresenter(SwapChain& wrapper)
 	{
+		if (const auto detached = anr_.Detach(); FAILED(detached)) {
+			return Check(detached, "detach the ANR presenting thread"), fault_;
+		}
 		// Probe the actual DXGI object, never Intel's proxy: a retained proxy
 		// makes xefgSwapChainDestroy fail even when no external owner exists.
 		auto* native = xefg_.NativeSwapChain();
-		if (!native && (nativePresenterFallback_ || provider_ == FrameGenerationProvider::NVIDIA)) { native = retainedNative_.Get(); }
+		if (!native && (nativePresenterFallback_ || UsesANR() || provider_ == FrameGenerationProvider::NVIDIA)) { native = retainedNative_.Get(); }
 		PresenterReleaseProbe probe(native);
 		logger::info("[Presenter release] before hwnd={} windowed={} describe=0x{:08X} fullscreenQuery=0x{:08X} native={} buffers={} "
 			"wrapperInterfaces={}/{}/{}/{}/{} wrapperBuffers={}/{} retainedProxy={} sdk={} xell={} hdrPass={} hdrOutput={} reuseNative={}",
@@ -1698,6 +1783,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 		// Probes themselves postpone final native destruction. Flush/drain once
 		// more after their last Release, before another HWND creation is allowed.
 		if (FAILED(released)) { return released; }
+		anr_.ReleaseAfterDetach();
 		context11_->ClearState(); context11_->Flush();
 		if (!Check(interop_.WaitForInputReaders(nullptr, 0), "post-probe queue bridge") ||
 			!Check(interop_.Drain(), "post-probe presenter retirement")) { return fault_; }
@@ -1740,16 +1826,29 @@ namespace TheosRenderPipeline::SourceDLSSG
 				created = PresenterFactory::NativeFallbackAfterRetirement(replacementNative_.Get(), queue_.Get());
 				if (SUCCEEDED(created)) { replacement = replacementNative_; }
 			} else {
-				created = native ? nativeFactory_->CreateSwapChain(queue_.Get(), &presenterDesc_, &replacement) :
+				auto nativeDesc = presenterDesc_;
+				nativeDesc.BufferCount = 2;
+				nativeDesc.Flags &= ~UINT(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+				created = native ? nativeFactory_->CreateSwapChain(queue_.Get(), &nativeDesc, &replacement) :
 					CreatePresenter(replacementProvider_, &replacement);
 			}
 			// Retain partial creation until the discard callback proves retirement.
 			retainedNative_ = replacement;
 			if (SUCCEEDED(created)) { created = wrapper.AttachInner(replacement.Get()); }
+			if (SUCCEEDED(created) && !native && replacementProvider_ == FrameGenerationProvider::ANR && anr_.Active()) {
+				created = anr_.Attach(replacement.Get());
+			}
+			if (SUCCEEDED(created)) {
+				DXGI_SWAP_CHAIN_DESC attached{};
+				if (SUCCEEDED(replacement->GetDesc(&attached))) { presenterDesc_ = attached; }
+			}
 			if (FAILED(created)) {
+				const std::string detail = replacementProvider_ == FrameGenerationProvider::XeFG ? xefg_.Status() :
+					replacementProvider_ == FrameGenerationProvider::ANR ? anr_.Status() :
+					std::string{};
 				logger::warn("[FrameGeneration] {} presenter creation attempt={} failed HRESULT=0x{:08X}; {}",
 					native ? "native fallback" : ProviderName(replacementProvider_), presenterReplacement_.Attempts(),
-					static_cast<unsigned>(created), xefg_.Status());
+					static_cast<unsigned>(created), detail);
 			}
 			// A failed host/vendor initialization may retain unpublished GPU owners.
 			// Do not let a generic E_FAIL authorize the discard/retry callbacks.
@@ -1765,6 +1864,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 		replacementNative_.Reset();
 		provider_ = replacementProvider_; recreateXeFG_ = providerSwitchPending_ = false;
 		if (nativePresenterFallback_) { RequestProvider(provider_); }
+		anr_.ResetSessionTracking();
 		presenterPresents_ = 0; presenterReplaced_ = true;
 		ResetPresentationFeedback();
 		transitionWarmupPresents_.store(TransitionWarmupPresents);
@@ -1772,6 +1872,7 @@ namespace TheosRenderPipeline::SourceDLSSG
 		hdrColorSpaceApplied_ = false; ApplyNativeColorSpace();
 		nvidiaNeedsPresent_ = !startupTransport_ && !nativePresenterFallback_ && provider_ == FrameGenerationProvider::NVIDIA;
 		providerStatus_ = nativePresenterFallback_ ? "Native presentation restored; frame generation unavailable until restart" :
+			provider_ == FrameGenerationProvider::ANR ? anr_.Status() :
 			std::format("{} presenter; latency owner={}", ProviderName(provider_), provider_ == FrameGenerationProvider::XeFG ? "XeLL" : "Reflex");
 		if (nvidiaNeedsPresent_) { providerStatus_ = "NVIDIA replacement waiting for first Present; Reflex suspended"; }
 		logger::info("[FrameGeneration] provider change complete {}; shared DLSS/NR resources retained", providerStatus_);

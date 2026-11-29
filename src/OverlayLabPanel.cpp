@@ -126,6 +126,15 @@ void OverlayUI::DrawLabGenerationControls(const FrameView& view)
         DrawSettingsHelp(TR("A/B, not saved. Off: the game's next frame waits on the GPU until frame generation has read this "
                          "frame's inputs. On: it waits only where TRP first writes them, so the world can render meanwhile. "
                          "Compare FPS and the frame generation time."));
+        if (view.provider == TheosRenderPipeline::FrameGenerationProvider::ANR)
+        {
+            const char* reuseModes[] = { TR("Auto"), TR("GPU fence wait"), TR("CPU drain") };
+            int reuseMode = static_cast<int>(sourceBackend.AnrInputReuseOverride());
+            if (ImGui::Combo(TR("ANR input reuse (Lab)"), &reuseMode, reuseModes, static_cast<int>(std::size(reuseModes))))
+                sourceBackend.ConfigureAnrInputReuseOverride(static_cast<TheosRenderPipeline::ANR::InputReuseOverride>(reuseMode));
+            DrawSettingsHelp(TR("A/B for the post-Present wait on ANR, not saved. Auto uses GPU fence wait "
+                "(one frame in flight) at x2-x3 and whenever Neural Rendering is active, and CPU drain at x4-x6 without NR."));
+        }
     }
     {
         // Bottled Shaders' Camera FX lens overlay under TRP's frame generation.

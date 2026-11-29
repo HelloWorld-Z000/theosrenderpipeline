@@ -130,7 +130,8 @@ namespace TheosRenderPipeline::ANR
     void Host::ResetSessionTracking()
     {
         previousFrame_ = {};
-        gpuWaitActive_ = false;
+        gpuWaitActive_.reset();
+        overlapActive_.reset();
     }
 
     void Host::SetOutputFrameLimitUs(std::uint32_t microseconds)
@@ -206,7 +207,8 @@ namespace TheosRenderPipeline::ANR
     }
 
     bool Host::TryGpuInputReuse(SourceDLSSG::Interop& interop, bool providerSwitchPending,
-        bool labGpuInputWait, HRESULT& outError, const char*& outStage)
+        bool neuralActive, InputReuseOverride labOverride, bool labOverlapNextFrame,
+        HRESULT& outError, const char*& outStage)
     {
         outError = S_OK;
         outStage = nullptr;
@@ -214,28 +216,52 @@ namespace TheosRenderPipeline::ANR
         // ANR's presenting threads read only private slot copies, so the next
         // D3D11 frame needs just this frame's render-queue work retired. In GPU-
         // wait mode the GPU waits for it instead of the CPU, and the CPU waits
-        // only for the previous frame: one frame in flight. On at x2/x3, with a
-        // companion, or with ANR off; CPU drain at x4-x6 unless the Lab row forces it.
+        // only for the previous frame: one frame in flight.
         const bool companion = presenter_->Snapshot().companion;
-        const bool gpuWait = labGpuInputWait || !Enabled() || companion || RequestedMultiplier() <= 3;
-        if (gpuWait != gpuWaitActive_) {
+        const bool gpuWait = ShouldUseGpuInputReuse(
+            RequestedMultiplier(), Enabled(), companion, neuralActive, labOverride);
+        const bool deferD3D11 = gpuWait && labOverlapNextFrame;
+        const bool gpuWaitChanged = !gpuWaitActive_ || *gpuWaitActive_ != gpuWait;
+        const bool overlapChanged = !overlapActive_ || *overlapActive_ != deferD3D11;
+        if (gpuWaitChanged || overlapChanged) {
             gpuWaitActive_ = gpuWait;
-            previousFrame_ = {};
-            logger::info("[ANR] input reuse: {}", gpuWait ? "GPU fence wait, one frame in flight" : "CPU drain");
+            overlapActive_ = deferD3D11;
+            // Preserve previousFrame_ across overlap toggles while GPU wait stays active.
+            if (gpuWaitChanged) { previousFrame_ = {}; }
+            logger::info("[ANR] input reuse: {}", !gpuWait
+                ? "CPU drain"
+                : deferD3D11
+                    ? "GPU fence wait (deferred overlap), one frame in flight"
+                    : "GPU fence wait, one frame in flight");
         }
         if (!gpuWait || providerSwitchPending) { return false; }
 
-        if (const auto hr = interop.WaitForInputReaders(nullptr, 0); FAILED(hr)) {
+        if (deferD3D11) {
+            // Order every lane ahead of the bridge signal on interop's queue so the
+            // deferred D3D11 wait at BeforeSharedWrites covers all host readers.
+            for (std::size_t lane = 0; lane < previousFrame_.size(); ++lane) {
+                const auto work = static_cast<SourceDLSSG::Work>(lane);
+                if (work == SourceDLSSG::Work::FrameGeneration) { continue; }
+                if (const auto hr = interop.WaitD3D12(work); FAILED(hr)) {
+                    outError = hr;
+                    outStage = "ANR queue lane order";
+                    return true;
+                }
+            }
+        }
+        if (const auto hr = interop.WaitForInputReaders(nullptr, 0, false, deferD3D11); FAILED(hr)) {
             outError = hr;
             outStage = "ANR queue bridge";
             return true;
         }
         for (std::size_t lane = 0; lane < previousFrame_.size(); ++lane) {
             const auto work = static_cast<SourceDLSSG::Work>(lane);
-            if (const auto hr = interop.WaitD3D11(work); FAILED(hr)) {
-                outError = hr;
-                outStage = "ANR input reuse GPU wait";
-                return true;
+            if (!deferD3D11) {
+                if (const auto hr = interop.WaitD3D11(work); FAILED(hr)) {
+                    outError = hr;
+                    outStage = "ANR input reuse GPU wait";
+                    return true;
+                }
             }
             if (const auto hr = interop.WaitRetired(work, previousFrame_[lane]); FAILED(hr)) {
                 outError = hr;

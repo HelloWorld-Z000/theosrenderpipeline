@@ -267,7 +267,7 @@ namespace TheosRenderPipeline::ANR
         };
 
         HRESULT PresentImage(ID3D12Resource* source, const Packet& packet, DisplayWindow::Kind kind,
-            PresentFlipRequest* flipReq = nullptr)
+            PresentFlipRequest* flipReq = nullptr, UINT64* outCopyFence = nullptr)
         {
             PollCopyCompletions();
             auto* target = Buffer(chain->GetCurrentBackBufferIndex());
@@ -278,6 +278,8 @@ namespace TheosRenderPipeline::ANR
             CopyTexture(list, source, target);
             hr = presentLists.Submit(queue.Get(), presented);
             if (FAILED(hr)) { return hr; }
+            // Record the copy retirement fence as soon as submission succeeds, even if Present1 fails.
+            if (outCopyFence) { *outCopyFence = presented.value; }
             if (pendingCopies.size() >= 16) { pendingCopies.pop_front(); }
             pendingCopies.push_back({ presented.value, Clock::now() });
             // Match Streamline/XeFG: invoke NvAPI_D3D12_SetFlipConfig right before Present1,
@@ -420,13 +422,16 @@ namespace TheosRenderPipeline::ANR
                 {
                     std::unique_lock lock(mutex);
                     heldWait = true;
-                    wake.wait(lock, [&] { return stop.load(std::memory_order_acquire) || FAILED(fault.load()) || !heldBusy[heldNext]; });
+                    wake.wait(lock, [&] {
+                        return stop.load(std::memory_order_acquire) || FAILED(fault.load()) ||
+                            !heldBusy[heldNext] || !heldBusy[heldNext ^ 1u];
+                    });
                     heldWait = false;
                     if (const auto f = fault.load(); FAILED(f)) { return f; }
                     if (stop.load(std::memory_order_acquire)) { return E_ABORT; }
-                    setIndex = heldNext;
+                    setIndex = !heldBusy[heldNext] ? heldNext : (heldNext ^ 1u);
                     heldBusy[setIndex] = true;
-                    heldNext ^= 1u;
+                    heldNext = setIndex ^ 1u;
                     retire = heldRetire[setIndex];
                 }
                 heldGuard.Arm(this, setIndex);
@@ -473,8 +478,11 @@ namespace TheosRenderPipeline::ANR
         }
 
         // Pacing thread: presents a batch over the measured real-frame interval.
-        HRESULT PresentBatch(const Batch& batch)
+        // Sets outHeldRetire to the presenting-queue fence value after the last
+        // generated copy from batch.held (0 if no generated frame was copied).
+        HRESULT PresentBatch(const Batch& batch, UINT64& outHeldRetire)
         {
+            outHeldRetire = 0;
             const auto& packet = batch.packet;
             const bool staleEpoch = packet.frame.transitionEpoch != transitionEpoch.load(std::memory_order_acquire);
             const bool flushDrop = flushing.load(std::memory_order_acquire);
@@ -598,7 +606,8 @@ namespace TheosRenderPipeline::ANR
                 }
                 const bool real = i + 1 == count;
                 hr = PresentImage(real ? batch.inputs[0] : batch.outputs[i], packet,
-                    real ? DisplayWindow::Real : DisplayWindow::Generated, flipArg);
+                    real ? DisplayWindow::Real : DisplayWindow::Generated, flipArg,
+                    real ? nullptr : &outHeldRetire);
                 if (FAILED(hr)) { return hr; }
                 if (i == 0) {
                     batchAnchor = flipReq.anchor;
@@ -717,19 +726,20 @@ namespace TheosRenderPipeline::ANR
                     ready.pop_front();
                     presenting = true;
                 }
-                const auto hr = SUCCEEDED(fault.load()) ? PresentBatch(batch) : fault.load();
+                UINT64 heldRetireValue{};
+                const auto hr = SUCCEEDED(fault.load()) ? PresentBatch(batch, heldRetireValue) : fault.load();
+                // Publish any presentation fault before releasing heldBusy so the evaluator
+                // observes the fault rather than reusing a set from a failed batch.
+                if (FAILED(hr)) { Fail(hr, "presentation"); }
                 {
                     std::scoped_lock lock(mutex);
                     if (batch.phases) {
                         heldBusy[batch.held] = false;
-                        heldRetire[batch.held] = presented.value;
+                        if (heldRetireValue) { heldRetire[batch.held] = heldRetireValue; }
                     }
                     presenting = false;
                 }
-                if (FAILED(hr)) {
-                    Fail(hr, "presentation");
-                    ReleaseAll();
-                }
+                if (FAILED(hr)) { ReleaseAll(); }
                 wake.notify_all();
             }
         }

@@ -3,6 +3,7 @@
 #include "FrameGen/AnrD3D12Primitives.h"
 #include "FrameGen/AnrDisplayWindow.h"
 #include "FrameGen/AnrFlipMetering.h"
+#include "FrameGen/AnrHost.h"
 #include "FrameGen/AnrPresenter.h"
 #include "FrameGen/AnrRuntimeProbe.h"
 #include "FrameGen/AnrSceneSignature.h"
@@ -506,6 +507,23 @@ namespace
         sampler.Update(1025.0, { Telemetry::OutputSource::ANR, 2, 1, 4, true });
         Require(!sampler.Rate().available, "ANR epoch bump re-baselines output rate");
     }
+
+    void TestInputReusePolicy()
+    {
+        // Auto: GPU wait at x2-x3, companion, ANR off, or when NR is active; CPU drain at x4-x6 without NR.
+        Require(ShouldUseGpuInputReuse(2, true, false, false, InputReuseOverride::Auto), "Auto x2 without NR uses GPU wait");
+        Require(ShouldUseGpuInputReuse(3, true, false, false, InputReuseOverride::Auto), "Auto x3 without NR uses GPU wait");
+        Require(!ShouldUseGpuInputReuse(4, true, false, false, InputReuseOverride::Auto), "Auto x4 without NR uses CPU drain");
+        Require(!ShouldUseGpuInputReuse(6, true, false, false, InputReuseOverride::Auto), "Auto x6 without NR uses CPU drain");
+        Require(ShouldUseGpuInputReuse(4, true, false, true, InputReuseOverride::Auto), "Auto x4 with NR active uses GPU wait");
+        Require(ShouldUseGpuInputReuse(6, true, false, true, InputReuseOverride::Auto), "Auto x6 with NR active uses GPU wait");
+        Require(ShouldUseGpuInputReuse(4, true, true, false, InputReuseOverride::Auto), "Auto x4 with companion GPU uses GPU wait");
+        Require(ShouldUseGpuInputReuse(4, false, false, false, InputReuseOverride::Auto), "Auto with ANR off uses GPU wait");
+
+        // Lab overrides always win regardless of multiplier or NR state.
+        Require(ShouldUseGpuInputReuse(6, true, false, false, InputReuseOverride::GpuWait), "GpuWait override forces GPU wait at x6");
+        Require(!ShouldUseGpuInputReuse(2, true, true, true, InputReuseOverride::CpuDrain), "CpuDrain override forces CPU drain at x2");
+    }
 }
 
 int main()
@@ -518,6 +536,7 @@ int main()
     TestFlipMetering();
     TestRuntimeProbe();
     TestOutputRateSampler();
-    std::puts("PASS ANR unit tests (CutGuard, DisplayWindow, SelectPhases, ResearchParameters, WARP D3D12 primitives, FlipMetering, RuntimeProbe, OutputRateSampler)");
+    TestInputReusePolicy();
+    std::puts("PASS ANR unit tests (CutGuard, DisplayWindow, SelectPhases, ResearchParameters, WARP D3D12 primitives, FlipMetering, RuntimeProbe, OutputRateSampler, InputReusePolicy)");
     return 0;
 }

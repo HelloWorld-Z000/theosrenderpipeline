@@ -113,7 +113,7 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
             DrawSettingsHelp(
                 view.anrFlipUnsafe ? TR("ANR driver metering state uncertain; restart required.")
                 : unavailable ? TR("NVIDIA flip metering is unavailable on this GPU or driver; using software pacing.")
-                : !view.anrFlipMetering ? TR("NVIDIA flip metering is turned off for this session; using software pacing.")
+                : !view.anrFlipMetering ? TR("NVIDIA flip metering is turned off; using software pacing.")
                 : view.anrFlipMetered ? TR("NVIDIA flip metering is active.")
                 : (view.anrFlipConfigured && (view.anrFlipFeedback & 1u)) ? TR("Windowed mode without Independent Flip; using software pacing.")
                 : TR("NVIDIA flip metering is waiting for VSync Off/Auto and generated frames."));
@@ -221,8 +221,8 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                 return changed;
             });
 
-            // Multiplier: unavailable counts are greyed with the reason.
-            auto& requestedCount = editIntel ? draft.xefg.generatedFrames : request.generatedFrames;
+            // Multiplier: shared across all providers; unavailable counts are greyed with the reason.
+            auto& requestedCount = request.generatedFrames;
             const unsigned listedMaximum = editIntel ? TheosRenderPipeline::XeFGMaxGeneratedFrames : 5u;
             const auto limitReason = editIntel ? (!view.xefgUnlockAvailable ? std::string(TR("x3 to x6 need the Universal edition."))
                                                   : usableMaximum <= 1 ? std::string(TR("x2 only: ")) + view.xefgUnlockStatus
@@ -238,33 +238,20 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                 const char* dynamicLabel = TR("Dynamic");
                 const float dynamicWidth = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(dynamicLabel).x;
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - dynamicWidth - style.ItemSpacing.x);
-                bool changed = false;
-                if (editANR)
+                int index = static_cast<int>(std::clamp(requestedCount, 1u, listedMaximum)) - 1;
+                auto s2 = option(1), s3 = option(2), s4 = option(3), s5 = option(4), s6 = option(5);
+                s2.label = "x2"; s3.label = "x3"; s4.label = "x4"; s5.label = "x5"; s6.label = "x6";
+                bool changed = Segmented("multiplier", index, {s2, s3, s4, s5, s6});
+                if (changed)
                 {
-                    int index = static_cast<int>(std::clamp(view.anrMultiplier, 2u, 6u)) - 2;
-                    if (Segmented("multiplier", index, {
-                        {"x2", true, nullptr}, {"x3", true, nullptr}, {"x4", true, nullptr},
-                        {"x5", true, nullptr}, {"x6", true, nullptr}}))
-                    {
-                        RequestANRMultiplier(static_cast<unsigned>(index + 2));
-                    }
-                    DrawSettingsHelp(TR("Changes take effect after GPU retirement. Use Save as default to keep the multiplier."));
+                    requestedCount = static_cast<unsigned>(index + 1);
+                    draft.xefg.generatedFrames = requestedCount;
+                    draft.xefg.experimentalMFG = requestedCount > 1;
                 }
-                else
-                {
-                    int index = static_cast<int>(std::clamp(requestedCount, 1u, listedMaximum)) - 1;
-                    auto s2 = option(1), s3 = option(2), s4 = option(3), s5 = option(4), s6 = option(5);
-                    s2.label = "x2"; s3.label = "x3"; s4.label = "x4"; s5.label = "x5"; s6.label = "x6";
-                    changed = Segmented("multiplier", index, {s2, s3, s4, s5, s6});
-                    if (changed)
-                    {
-                        requestedCount = static_cast<unsigned>(index + 1);
-                        if (editIntel) { draft.xefg.experimentalMFG = requestedCount > 1; }
-                    }
-                    DrawSettingsHelp(!editIntel && !nvidiaReported ? TR("NVIDIA reports its supported multipliers once DLSS-G is running.")
-                                     : editIntel ? TR("x2 is Intel's official mode; x3 to x6 are experimental.")
-                                                 : TR("Generated frames per rendered frame, plus one."));
-                }
+                DrawSettingsHelp(!editIntel && !editANR && !nvidiaReported ? TR("NVIDIA reports its supported multipliers once DLSS-G is running.")
+                                 : editIntel ? TR("x2 is Intel's official mode; x3 to x6 are experimental.")
+                                 : editANR ? TR("Applies after GPU retirement. Save as default keeps the multiplier.")
+                                           : TR("Generated frames per rendered frame, plus one."));
                 ImGui::SameLine();
                 ImGui::BeginDisabled(editIntel || editANR || !supportsDynamic);
                 changed |= ImGui::Checkbox(dynamicLabel, &request.dynamic);
@@ -463,7 +450,7 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
                 ImGui::TextDisabled("%s", TR("experimental"));
                 return changed;
             });
-            const auto multiplier = draft.xefg.generatedFrames + 1;
+            const auto multiplier = request.generatedFrames + 1;
             const char* evenReason = !editIntel ? xefgOnly
                 : !view.xefgUnlockAvailable ? TR("Universal only.")
                 : !draft.xefgTensorCores ? TR("Needs the Tensor model option.")
@@ -488,36 +475,29 @@ void OverlayUI::DrawFrameGenerationPanel(float tabCardHeight, const FrameView& v
             const bool xefgMeteringReady = view.xefgTensorRequested && (pacing.flags & TheosRenderPipeline::XeFGPacing::Installed);
             const bool anrMeteringReady = editANR && anr && view.anrFlipAdmitted && !view.anrFlipRefused && !view.anrFlipUnsafe;
             const bool meteringProvider = editIntel || editANR;
-            const bool meteringReady = editANR ? anrMeteringReady : xefgMeteringReady;
             const bool vsyncOn = draft.vsync == SD::VSyncMode::On;
-            SettingRow(TR("Flip metering"), nullptr, false, !meteringProvider || !meteringReady || vsyncOn, [&] {
-                bool meter = editANR ? view.anrFlipMetering : view.xefgFlipMetering;
-                const bool changed = ImGui::Checkbox("##metering", &meter);
-                if (changed) {
-                    if (editANR) { SetANRFlipMetering(meter); }
-                    else { SetXeFGFlipMetering(meter); }
-                }
-                DrawSettingsHelp(!meteringProvider ? xefgOnly
-                    : !meteringReady ? (
-                        editANR ? (!anr ? TR("Needs ANR running.")
-                                        : TR("NVIDIA flip metering is unavailable on this GPU or driver."))
-                                : TR("Needs the XeFG tensor model running."))
+            SettingRow(TR("Flip metering"), nullptr, false, !meteringProvider || vsyncOn, [&] {
+                const bool changed = ImGui::Checkbox("##metering", &draft.flipMetering);
+                DrawSettingsHelp(!meteringProvider ? TR("Used by XeFG (tensor model) and ANR; DLSS-G handles its own pacing.")
                     : vsyncOn ? TR("Unavailable while VSync is On.")
-                    : TR("NVIDIA flip metering: compares driver timing with software timing. Changes live and is "
-                         "not saved. The driver must accept metering for it to become active."));
+                    : TR("NVIDIA driver flip metering for XeFG (tensor model) and ANR. Apply changes live; "
+                         "Save as default keeps it. Falls back to software pacing when unavailable."));
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
-                const char* suffix = "";
+                const char* statusText = TR("NVIDIA driver pacing");
                 if (editANR && anr) {
-                    suffix = (view.anrFlipUnsafe || view.anrFlipRefused || !view.anrFlipAdmitted) ? TR(" | driver unavailable")
-                        : view.anrFlipMetered ? TR(" | driver active") : TR(" | driver idle");
-                } else if (meteringReady) {
-                    suffix = (pacing.flags & TheosRenderPipeline::XeFGPacing::Unavailable) ? TR(" | driver unavailable")
-                        : (pacing.flags & TheosRenderPipeline::XeFGPacing::Metered) ? TR(" | driver active") : TR(" | driver idle");
+                    statusText = (view.anrFlipUnsafe || view.anrFlipRefused || !view.anrFlipAdmitted) ? TR("driver unavailable")
+                        : view.anrFlipMetered ? TR("driver active") : TR("driver idle");
+                } else if (editIntel && xefgMeteringReady) {
+                    statusText = (pacing.flags & TheosRenderPipeline::XeFGPacing::Unavailable) ? TR("driver unavailable")
+                        : (pacing.flags & TheosRenderPipeline::XeFGPacing::Metered) ? TR("driver active") : TR("driver idle");
+                } else if (editANR && !anr) {
+                    statusText = TR("needs ANR running");
+                } else if (editIntel && !draft.xefgTensorCores) {
+                    statusText = TR("needs Tensor model");
                 }
-                ImGui::TextDisabled(TR("session only%s"), suffix);
-                // Live and session-only: not part of the settings draft.
-                return false;
+                ImGui::TextDisabled("%s", statusText);
+                return changed;
             });
             ImGui::EndTable();
         }

@@ -196,6 +196,9 @@ RendererSettingsResult RendererSettingsController::Apply(const RendererSettingsD
             source.RequestANR(true);
         }
         source.ConfigureVSync(frameGen_.settings.sourceDLSSG.vsync);
+        source.ConfigureXeFGFlipMetering(frameGen_.settings.sourceDLSSG.flipMetering);
+        source.ConfigureANRFlipMetering(frameGen_.settings.sourceDLSSG.flipMetering);
+        source.RequestANRMultiplier(frameGen_.settings.sourceDLSSG.generation.generatedFrames + 1);
         source.ConfigureReflex(static_cast<sl::ReflexMode>(frameGen_.settings.sourceDLSSG.reflexMode));
         source.ConfigurePreset(frameGen_.settings.sourceDLSSG.preset);
         source.ConfigureXeFGFrameTime(frameGen_.settings.sourceDLSSG.xefgFrameTime);

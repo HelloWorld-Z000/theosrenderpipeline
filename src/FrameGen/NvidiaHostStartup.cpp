@@ -104,6 +104,9 @@ HRESULT NvidiaHost::CreateSwapChain(IDXGIFactory* a_factory, ID3D11Device* a_dev
     backend.ConfigurePreset(settings.sourceDLSSG.preset);
     backend.ConfigureXeFGFrameTime(settings.sourceDLSSG.xefgFrameTime);
     backend.ConfigureVSync(settings.sourceDLSSG.vsync);
+    backend.ConfigureXeFGFlipMetering(settings.sourceDLSSG.flipMetering);
+    backend.ConfigureANRFlipMetering(settings.sourceDLSSG.flipMetering);
+    backend.RequestANRMultiplier(settings.sourceDLSSG.generation.generatedFrames + 1);
     backend.ConfigureXeFGTensor(settings.sourceDLSSG.xefgTensorCores);
     backend.ConfigureXeFGVSyncCadence(settings.sourceDLSSG.xefgEvenPacing);
     backend.ConfigureCommunityLens(settings.sourceDLSSG.communityLens);

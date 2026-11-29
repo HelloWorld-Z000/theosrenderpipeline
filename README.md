@@ -243,8 +243,9 @@ Known builds B19 (SDR only) and B20 (SDR + HDR10) are identified automatically;
 newer builds exporting the standard NGX D3D12 entry points are admitted
 automatically with HDR10 enabled. Select **Frame generation > Provider > ANR
 (experimental)** and click **Apply** (or **Save as default** to start directly
-on ANR). Settings under `[ANR]` are `RuntimePath`, `Multiplier`, and
-`FlipMetering`.
+on ANR). Multiplier and flip metering share `[FrameGeneration]` (`Multiplier`,
+`FlipMetering`); an optional `[ANR] RuntimePath` override is supported for
+custom DLL locations.
 
 ## Install
 

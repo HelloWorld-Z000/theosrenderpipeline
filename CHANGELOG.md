@@ -9,8 +9,13 @@
   - Identifies B19 (SDR only) and B20 (SDR + HDR10) automatically, and admits
     newer ANR builds via a read-only x64 PE export check for the required NGX
     D3D12 entry points.
-  - Reports ANR runtime build and flip-metering state in the Frame Generation
-    tab and in **Advanced > Copy details**.
+  - Reports ANR runtime build, runtime output FPS, and flip-metering state in
+    the Frame Generation tab and in **Advanced > Copy details**.
+- Unified `[FrameGeneration]` INI layout (`Multiplier`, `FlipMetering`,
+  `FrameLimit`, `OutputFPSLimit` shared across providers with automatic
+  migration from legacy `GeneratedFrames` / `XeFGMultiplier` / `[SourceDLSSG]`
+  keys) and clarified upscaling (`XeSS`) vs frame generation (`XeFG` / `DLSS-G`
+  / `ANR`) in `TheosRenderPipeline.ini`.
 
 # 0.7.5
 

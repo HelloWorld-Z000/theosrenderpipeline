@@ -127,15 +127,6 @@ void OverlayUI::ApplySettingsDraft(bool saveAsDefault)
 }
 
 void OverlayUI::RequestFrameGeneration(bool) {}
-void OverlayUI::RequestANRMultiplier(unsigned multiplier)
-{
-    if (OverlayPreview::Live()) { OverlayPreview::Scenario().view.anrMultiplier = multiplier; }
-}
-void OverlayUI::SetANRFlipMetering(bool enabled)
-{
-    if (OverlayPreview::Live()) { OverlayPreview::Scenario().view.anrFlipMetering = enabled; }
-}
-void OverlayUI::SetXeFGFlipMetering(bool) {}
 // The comparison is live in game; the preview shows the toggle taking effect.
 void OverlayUI::SetNeuralCompare(TheosRenderPipeline::NeuralRendering::CompareSettings compare)
 {

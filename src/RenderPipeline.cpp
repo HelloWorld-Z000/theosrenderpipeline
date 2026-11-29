@@ -40,10 +40,11 @@ void RenderPipeline::LoadINI()
 	ini.SetUnicode();
 	const auto loadResult = TheosRenderPipeline::UserSettings::Load(ini);
 	{
+		const auto prefs = TheosRenderPipeline::SourceDLSSG::LoadPreferences(ini);
 		TheosRenderPipeline::ANR::HostConfig anr{};
 		anr.dll = TheosRenderPipeline::PluginPaths::FromUtf8(ini.GetValue("ANR", "RuntimePath", ""));
-		anr.multiplier = ini.GetLongValue("ANR", "Multiplier", 2);
-		anr.flipMetering = ini.GetBoolValue("ANR", "FlipMetering", true);
+		anr.multiplier = static_cast<long>(prefs.generation.generatedFrames + 1);
+		anr.flipMetering = prefs.flipMetering;
 		TheosRenderPipeline::SourceDLSSG::Backend::Get().ConfigureANR(anr);
 	}
 	if (loadResult < 0) {
@@ -165,16 +166,9 @@ bool RenderPipeline::SaveINI(const TheosRenderPipeline::Overlay::Layout* layout)
     // Preserve unrecognized and retired research keys from the loaded INI.
     const auto* frameGeneration = SourceFrameGeneration::GetSingleton();
     ini.SetBoolValue("FrameGeneration", "Enabled", frameGeneration->RuntimeInterpolationRequested());
-    {
-        const auto& backend = TheosRenderPipeline::SourceDLSSG::Backend::Get();
-        const bool saveANR = frameGeneration->settings.sourceDLSSG.provider == TheosRenderPipeline::FrameGenerationProvider::ANR;
-        // [FrameGeneration] Provider is the authoritative selector; clear legacy [PrivateANR] Enabled if present.
-        if (ini.GetSection("PrivateANR") != nullptr) {
-            ini.Delete("PrivateANR", "Enabled");
-        }
-        if (saveANR || backend.UsesANR()) {
-            ini.SetLongValue("ANR", "Multiplier", backend.RequestedANRMultiplier());
-        }
+    // [FrameGeneration] Provider is the authoritative selector; clear legacy [PrivateANR] Enabled if present.
+    if (ini.GetSection("PrivateANR") != nullptr) {
+        ini.Delete("PrivateANR", "Enabled");
     }
     const auto& sourceSettings = frameGeneration->settings;
     frameGeneration->StoreRuntimePaths(ini);

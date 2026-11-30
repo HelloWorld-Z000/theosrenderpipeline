@@ -1,9 +1,12 @@
-# Unreleased
+# 0.7.5
 
 - Experimental ANR frame-generation host in both Standard and Universal
   editions (bring your own runtime; no ANR binaries are bundled):
   - Native async D3D12 presenter supporting x2-x6, UI layer + HUD-less
-    composition, scene-cut guard, and optional NVIDIA driver flip metering.
+    composition, scene-cut guard, optional NVIDIA driver flip metering, and
+    automatic GPU-fenced input reuse at x4-x6 when Neural Rendering is active
+    (with an `ANR input reuse` Auto / GPU fence wait / CPU drain override and
+    deferred D3D11 overlap support under Lab).
   - Discovers `Data/SKSE/Plugins/TheosRenderPipeline/ANR/nvngx_dlssg.dll` (or
     `ANR/Apex Neural Rendering FG/dlssg/nvngx_dlssg.dll`, or `[ANR] RuntimePath`).
   - Identifies B19 (SDR only) and B20 (SDR + HDR10) automatically, and admits
@@ -16,9 +19,6 @@
   migration from legacy `GeneratedFrames` / `XeFGMultiplier` / `[SourceDLSSG]`
   keys) and clarified upscaling (`XeSS`) vs frame generation (`XeFG` / `DLSS-G`
   / `ANR`) in `TheosRenderPipeline.ini`.
-
-# 0.7.5
-
 - Experimental GOG Skyrim 1.6.1179 runtime support (file version 1.6.1179.0 /
   SKSE 1.6.1179.1), including object-mask draw hooks and loading artwork caller
   matching.

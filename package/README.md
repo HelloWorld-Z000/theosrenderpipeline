@@ -1,9 +1,10 @@
 # Theo's Render Pipeline — Universal, 0.7.5
 
-Version 0.7.5 adds experimental GOG Skyrim 1.6.1179 support, non-ASCII path
-handling fixes, and internal refactoring on top of 0.7.4's AMD Radeon NR
-(HIP/ZLUDA by default and an experimental Vulkan engine) and FSR 4 support.
-See CHANGELOG.md and the AMD section at the end of this file.
+Version 0.7.5 adds experimental ANR frame generation (bring your own runtime),
+unified `[FrameGeneration]` settings, experimental GOG Skyrim 1.6.1179 support,
+non-ASCII path handling fixes, and internal refactoring on top of 0.7.4's AMD
+Radeon NR (HIP/ZLUDA by default and an experimental Vulkan engine) and FSR 4
+support. See CHANGELOG.md and the AMD and ANR sections at the end of this file.
 
 Version 0.6.4 adds experimental FSR 3.1 upscaling with AMD's runtime included,
 keeps NR's Every other frame working at low frame rates and stops the

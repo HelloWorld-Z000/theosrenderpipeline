@@ -1168,7 +1168,15 @@ namespace TheosRenderPipeline::SourceDLSSG
 			++replacementFrame_;
 			HRESULT reuseError = S_OK;
 			const char* reuseStage = nullptr;
-			if (anr_.TryGpuInputReuse(interop_, providerSwitchPending_, XeFGGpuInputWait(), reuseError, reuseStage)) {
+			bool neuralActive = false;
+#if !defined(TRP_NO_NEURAL_RENDERING)
+			{
+				std::scoped_lock lock(neuralMutex_);
+				neuralActive = neuralSnapshot_.active;
+			}
+#endif
+			if (anr_.TryGpuInputReuse(interop_, providerSwitchPending_, neuralActive,
+					AnrInputReuseOverride(), NvidiaOverlapNextFrame(), reuseError, reuseStage)) {
 				if (FAILED(reuseError)) { Check(reuseError, reuseStage); return fault_; }
 			} else if (!Check(interop_.WaitForInputReaders(nullptr, 0), "ANR queue bridge") ||
 				!Check(interop_.Drain(), "ANR input retirement")) { return fault_; }

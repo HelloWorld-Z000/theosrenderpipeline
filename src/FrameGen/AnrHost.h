@@ -13,10 +13,33 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace TheosRenderPipeline::ANR
 {
+    enum class InputReuseOverride : int
+    {
+        Auto = 0,
+        GpuWait = 1,
+        CpuDrain = 2,
+    };
+
+    constexpr bool ShouldUseGpuInputReuse(unsigned multiplier, bool enabled, bool companion,
+        bool neuralActive, InputReuseOverride overrideMode) noexcept
+    {
+        switch (overrideMode) {
+        case InputReuseOverride::GpuWait: return true;
+        case InputReuseOverride::CpuDrain: return false;
+        default:
+            // GPU fence wait (one frame in flight) wins at x2-x3, with a companion GPU,
+            // when ANR is off, and at x4-x6 when Neural Rendering is active (avoids a
+            // ~6 ms per-frame CPU drain stall). Keep CPU drain for x4-x6 without NR,
+            // where 75+ FPS workloads saturate ANR's Vulkan queue under GPU wait.
+            return !enabled || companion || neuralActive || multiplier <= 3;
+        }
+    }
+
     struct HostConfig
     {
         std::filesystem::path dll;
@@ -94,7 +117,8 @@ namespace TheosRenderPipeline::ANR
         // Returns true if GPU-wait input reuse ran (check outError for failure);
         // returns false if the caller should perform the standard CPU drain.
         bool TryGpuInputReuse(SourceDLSSG::Interop& interop, bool providerSwitchPending,
-            bool labGpuInputWait, HRESULT& outError, const char*& outStage);
+            bool neuralActive, InputReuseOverride labOverride, bool labOverlapNextFrame,
+            HRESULT& outError, const char*& outStage);
 
     private:
         HRESULT OpenPresenter(ID3D12Device* device);
@@ -105,7 +129,8 @@ namespace TheosRenderPipeline::ANR
         std::atomic<bool> flipMetering_{ true };
         std::atomic<std::uint64_t> transitionEpoch_{ 0 };
         std::atomic<std::uint64_t> epoch_{ 0 };
-        bool gpuWaitActive_{};
+        std::optional<bool> gpuWaitActive_;
+        std::optional<bool> overlapActive_;
         std::array<std::uint64_t, static_cast<std::size_t>(SourceDLSSG::Work::Count)> previousFrame_{};
 
         bool runtimeChecked_{};

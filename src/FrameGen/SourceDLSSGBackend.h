@@ -219,6 +219,15 @@ namespace TheosRenderPipeline::SourceDLSSG
         CommunityLensMode CommunityLens() const { return communityLens_.load(std::memory_order_relaxed); }
         bool XeFGVSyncCadence() const { return xefgVSyncCadence_.load(std::memory_order_relaxed); }
         const char* XeFGVSyncCadenceUnavailable() const;
+		// Lab A/B, not saved: override ANR post-Present input reuse (Auto / GPU fence wait / CPU drain).
+		void ConfigureAnrInputReuseOverride(ANR::InputReuseOverride a_mode)
+		{
+			anrInputReuseOverride_.store(static_cast<int>(a_mode), std::memory_order_relaxed);
+		}
+		ANR::InputReuseOverride AnrInputReuseOverride() const
+		{
+			return static_cast<ANR::InputReuseOverride>(anrInputReuseOverride_.load(std::memory_order_relaxed));
+		}
 		// Lab A/B, not saved: NVIDIA's next frame waits for frame generation's
 		// inputs only where TRP first writes a shared texture, not at its start.
 		void ConfigureNvidiaOverlapNextFrame(bool a_enabled) { nvidiaOverlapNextFrame_.store(a_enabled, std::memory_order_relaxed); }
@@ -414,6 +423,7 @@ namespace TheosRenderPipeline::SourceDLSSG
         std::atomic<CommunityLensMode> communityLens_{ CommunityLensMode::WithHUD };
         std::atomic<bool> xefgFrameTime_{ true }, xefgOnlyGenerated_{}, xefgTagGenerated_{}, xefgGpuInputWait_{}, xefgFlipMetering_{true};
 		std::atomic<float> xefgSceneChange_{ XeFGDefaultSceneChangeThreshold };
+		std::atomic<int> anrInputReuseOverride_{ static_cast<int>(ANR::InputReuseOverride::Auto) };
 		std::atomic<bool> nvidiaOverlapNextFrame_{};
 		bool nvidiaOverlapLogged_{}; // Present thread.
 		std::uint64_t frameGenerationTimingKey_{ ~0ull }; // Present thread; the configuration being timed.
